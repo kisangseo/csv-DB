@@ -348,6 +348,32 @@ tr.civil-child-row td {
 }
 
 /* BCSO Active Warrants and Civil Papers status row colors */
+.warrant-header {
+  flex-wrap: wrap;
+}
+
+.warrant-header h2 {
+  max-width: 100%;
+}
+
+.warrant-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.warrant-count {
+  padding: 4px 9px;
+  border: 1px solid rgba(0, 0, 0, .12);
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background-color: #f2f4f6;
+  overflow-wrap: anywhere;
+}
+
+.warrant-count.bcso-warrant-status-active,
 tr.bcso-warrant-status-active,
 tr.civil-paper-status-active,
 tr.civil-child-row.civil-paper-status-active,
@@ -357,6 +383,7 @@ tr.civil-child-row.civil-paper-status-active > td {
   background-color: #fde2e2;
 }
 
+.warrant-count.bcso-warrant-status-served,
 tr.bcso-warrant-status-served,
 tr.civil-paper-status-served,
 tr.civil-child-row.civil-paper-status-served,
@@ -366,6 +393,7 @@ tr.civil-child-row.civil-paper-status-served > td {
   background-color: #d7f5e1;
 }
 
+.warrant-count.bcso-warrant-status-detainer,
 tr.bcso-warrant-status-detainer,
 tr.civil-paper-status-attempted,
 tr.civil-child-row.civil-paper-status-attempted,
@@ -375,6 +403,7 @@ tr.civil-child-row.civil-paper-status-attempted > td {
   background-color: #fff7bf;
 }
 
+.warrant-count.bcso-warrant-status-quashed,
 tr.bcso-warrant-status-quashed,
 tr.bcso-warrant-status-quashed > td {
   background-color: #e8f3ff;
