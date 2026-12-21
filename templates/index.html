@@ -676,6 +676,7 @@
           headerActions.className = "department-header-actions";
           addSectionHeaderActions(headerActions, label);
           header.appendChild(title);
+          if (label.toLowerCase() === "bcso active warrants") renderWarrantCounts(header, []);
           if (headerActions.childElementCount > 0) {
             header.appendChild(headerActions);
           }
@@ -984,6 +985,34 @@
         if (normalized === "detainer") return "bcso-warrant-status-detainer";
         if (normalized === "quashed" || normalized === "squashed") return "bcso-warrant-status-quashed";
         return "";
+      }
+
+      function renderWarrantCounts(header, rows) {
+        let summary = header.querySelector(".warrant-counts");
+        if (!summary) {
+          header.classList.add("warrant-header");
+          summary = document.createElement("div");
+          summary.className = "warrant-counts";
+          summary.setAttribute("role", "status");
+          header.appendChild(summary);
+        }
+        const counts = new Map();
+        for (const label of BCSO_DROPDOWN_OPTIONS.warrant_status) {
+          counts.set(getBcsoWarrantStatusClass(label), {label, count: 0});
+        }
+        for (const row of rows) {
+          const label = String(row.warrant_status || "").trim() || "Unspecified";
+          const key = getBcsoWarrantStatusClass(label) || label.toLowerCase();
+          if (!counts.has(key)) counts.set(key, {label, count: 0});
+          counts.get(key).count++;
+        }
+        summary.replaceChildren();
+        for (const {label, count} of counts.values()) {
+          const badge = document.createElement("span");
+          badge.className = "warrant-count " + getBcsoWarrantStatusClass(label);
+          badge.textContent = `${label}: ${count}`;
+          summary.appendChild(badge);
+        }
       }
 
       function getCivilPaperStatusClass(row) {
@@ -2639,7 +2668,7 @@
             const baseTitle = DISPLAY_NAMES[dept.toLowerCase()] || dept;
             const civilDisplayRows = dept.toLowerCase() === "civil papers" ? buildCivilDisplayRows(rows) : [];
             const displayedCount = dept.toLowerCase() === "civil papers" ? civilDisplayRows.length : count;
-            const recordLabel = `${displayedCount} record${displayedCount !== 1 ? "s" : ""}`;
+            let recordLabel = `${displayedCount} record${displayedCount !== 1 ? "s" : ""}`;
             title.textContent = `▶ ${baseTitle} — ${recordLabel}`;
 
             const header = document.createElement("div");
@@ -2648,6 +2677,7 @@
             headerActions.className = "department-header-actions";
             addSectionHeaderActions(headerActions, dept);
             header.appendChild(title);
+            if (dept.toLowerCase() === "bcso active warrants") renderWarrantCounts(header, rows);
             if (dept.toLowerCase() === "returns" && options.returnsQueue) {
               const uploadedToggle = document.createElement("label");
               uploadedToggle.className = "returns-uploaded-toggle";
@@ -2939,6 +2969,7 @@
                               row.edits = responseData.edits;
                             }
                             updateRenderedRowCells(tr, row, dataHeaders, dept);
+                            renderWarrantCounts(header, rows);
                             refreshOpenBcsoDetailRow(tr, row);
                           }
                         : null
@@ -3017,6 +3048,14 @@
                       detailRow.remove();
                     }
                     tr.remove();
+                    if (deptKey === "bcso active warrants") {
+                      const index = rows.indexOf(row);
+                      if (index !== -1) rows.splice(index, 1);
+                      recordLabel = `${rows.length} record${rows.length !== 1 ? "s" : ""}`;
+                      const arrow = content.classList.contains("collapsed") ? "▶" : "▼";
+                      title.textContent = `${arrow} ${baseTitle} — ${recordLabel}`;
+                      renderWarrantCounts(header, rows);
+                    }
                   });
                   actionsTd.appendChild(deleteBtn);
                 } else {
