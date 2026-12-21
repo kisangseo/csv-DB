@@ -3591,6 +3591,22 @@ def describe_edit_value(value):
     return display if display else "empty"
 
 
+def log_warrant_creation(cur, record_id, fields):
+    creator = get_current_user_email(cur)
+    issue_date = format_edit_value(fields.get("issue_date"))
+    status = format_edit_value(fields.get("warrant_status"))
+    summary = f"Original issue date: {issue_date}. Initial status: {status}."
+    cur.execute(
+        """
+        INSERT INTO search.record_edits (
+            record_id, edited_by_email, field_name, field_label,
+            old_value, new_value, change_summary
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (record_id, creator, "record_created", "Warrant created", "", issue_date, summary),
+    )
+
+
 def fetch_record_edits(cur, record_id):
     cur.execute(
         """
@@ -4634,7 +4650,12 @@ def create_record():
         cur = conn.cursor()
         cur.execute(sql, tuple(insert_data[c] for c in columns))
         record_id = cur.fetchone()[0]
+        if table_name == "BCSO Active Warrants":
+            log_warrant_creation(cur, record_id, insert_data)
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
