@@ -16,6 +16,7 @@ import hashlib
 import html
 import requests
 import time
+from contextlib import contextmanager
 import subprocess
 import sys
 from difflib import SequenceMatcher
@@ -798,9 +799,51 @@ def _dv_pdf_column_exists(cur, column_name):
     return row is not None and row[0] is not None
 
 
-def fetch_dv_pdf_records_from_sql():
-    conn = get_conn()
+def _dv_search_date(value):
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+@contextmanager
+def _document_connection(existing):
+    """Keep the transaction boundary of a standalone read when reusing a search connection."""
+    conn = existing if existing is not None else get_conn()
     try:
+        yield conn
+    finally:
+        if existing is None:
+            conn.close()
+        else:
+            conn.rollback()
+
+
+def _dv_date_clause(cur, filters):
+    # Only push down a complete range on native dates. Keep legacy text dates
+    # and all other matching rules in the same Python filter as CSV rows.
+    start = _dv_search_date(filters.get("date_start"))
+    end = _dv_search_date(filters.get("date_end"))
+    if not start or not end or end.year == 9999:
+        return "", ()
+    cur.execute("""
+        SELECT TYPE_NAME(system_type_id) FROM sys.columns
+        WHERE object_id = OBJECT_ID('search.dv_pdf_records') AND name = 'issue_date'
+    """)
+    kind = cur.fetchone()
+    if not kind or kind[0] not in ("date", "datetime2", "datetime", "smalldatetime"):
+        return "", ()
+    return "WHERE issue_date >= ? AND issue_date < ?", (start, end + timedelta(days=1))
+
+
+def fetch_dv_pdf_records_from_sql(filters=None, connection=None):
+    with _document_connection(connection) as conn:
         cur = conn.cursor()
         if not _dv_pdf_table_exists(cur):
             return []
@@ -813,6 +856,7 @@ def fetch_dv_pdf_records_from_sql():
         if _dv_pdf_column_exists(cur, "csv_order_disposition"):
             order_disposition_expr = "csv_order_disposition AS order_disposition"
 
+        clause, params = _dv_date_clause(cur, filters or {})
         cur.execute(
             f"""
             SELECT
@@ -827,8 +871,9 @@ def fetch_dv_pdf_records_from_sql():
                 pdf_download,
                 uploaded_at
             FROM search.dv_pdf_records
+            {clause}
             ORDER BY uploaded_at DESC, id DESC
-            """
+            """, *params
         )
         rows = []
         for row in cur.fetchall():
@@ -847,14 +892,28 @@ def fetch_dv_pdf_records_from_sql():
                     "uploaded_at": _format_sql_datetime(row.uploaded_at),
                 }
             )
-    finally:
-        conn.close()
+        if clause and not rows:
+            # A populated SQL table is authoritative even when no dates match.
+            cur.execute("SELECT TOP (1) 1 FROM search.dv_pdf_records")
+            if cur.fetchone():
+                return None
+    if filters is not None:
+        return rows
     return enrich_dv_service_attempts(rows)
 
 
-def read_dv_pdf_records():
-    sql_rows = fetch_dv_pdf_records_from_sql()
+def read_dv_pdf_records(filters=None, connection=None, mark=None):
+    sql_rows = fetch_dv_pdf_records_from_sql(filters, connection)
+    if mark:
+        mark("dv_read")
+    if sql_rows is None:
+        return []
     if sql_rows:
+        if filters is not None:
+            matches = filter_dv_pdf_records(sql_rows, filters)
+            if mark:
+                mark("dv_filter")
+            return enrich_dv_service_attempts(matches, connection)
         return sql_rows
 
     ensure_dv_pdf_storage()
@@ -862,7 +921,7 @@ def read_dv_pdf_records():
     with open(DV_PDF_CSV_PATH, "r", newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             rows.append(row)
-    return rows
+    return filter_dv_pdf_records(rows, filters) if filters is not None else rows
 
 
 def append_dv_pdf_record(record):
@@ -1592,50 +1651,48 @@ def insert_dv_service_attempt(conn, payload):
     return record_id
 
 
-def fetch_dv_service_attempts_for_records(record_ids):
+def fetch_dv_service_attempts_for_records(record_ids, connection=None):
     ids = [int(value) for value in record_ids if value]
     if not ids:
         return {}
-    conn = get_conn()
     try:
-        ensure_dv_service_attempts_table(conn)
-        reconcile_dv_service_attempts(conn)
-        cur = conn.cursor()
-        output = {}
-        for offset in range(0, len(ids), 1000):
-            batch = ids[offset:offset + 1000]
-            placeholders = ", ".join("?" for _ in batch)
-            cur.execute(f"""
-                SELECT id, dv_pdf_record_id, attempt_disposition, arrival_at, clear_at,
-                       reporting_member, reporting_member_email, address_attempted,
-                       original_filename, details_json
-                FROM search.dv_service_attempts
-                WHERE dv_pdf_record_id IN ({placeholders})
-                ORDER BY COALESCE(clear_at, arrival_at, email_received_at, created_at) DESC, id DESC
-            """, *batch)
-            for row in cur.fetchall():
-                try:
-                    fields = json.loads(row[9] or "{}")
-                except (TypeError, ValueError):
-                    fields = {}
-                item = {
-                    "id": int(row[0]), "attempt_disposition": row[2] or "Attempt",
-                    "arrival_at": _format_sql_datetime(row[3]), "clear_at": _format_sql_datetime(row[4]),
-                    "reporting_member": row[5] or "", "reporting_member_email": row[6] or "",
-                    "address_attempted": row[7] or "", "original_filename": row[8] or "Service Attempt.pdf",
-                    "fields": fields, "download_url": f"/dv-pdf/attempts/{int(row[0])}/download",
-                }
-                output.setdefault(int(row[1]), []).append(item)
-        return output
+        with _document_connection(connection) as conn:
+            ensure_dv_service_attempts_table(conn)
+            reconcile_dv_service_attempts(conn)
+            cur = conn.cursor()
+            output = {}
+            for offset in range(0, len(ids), 1000):
+                batch = ids[offset:offset + 1000]
+                placeholders = ", ".join("?" for _ in batch)
+                cur.execute(f"""
+                    SELECT id, dv_pdf_record_id, attempt_disposition, arrival_at, clear_at,
+                           reporting_member, reporting_member_email, address_attempted,
+                           original_filename, details_json
+                    FROM search.dv_service_attempts
+                    WHERE dv_pdf_record_id IN ({placeholders})
+                    ORDER BY COALESCE(clear_at, arrival_at, email_received_at, created_at) DESC, id DESC
+                """, *batch)
+                for row in cur.fetchall():
+                    try:
+                        fields = json.loads(row[9] or "{}")
+                    except (TypeError, ValueError):
+                        fields = {}
+                    item = {
+                        "id": int(row[0]), "attempt_disposition": row[2] or "Attempt",
+                        "arrival_at": _format_sql_datetime(row[3]), "clear_at": _format_sql_datetime(row[4]),
+                        "reporting_member": row[5] or "", "reporting_member_email": row[6] or "",
+                        "address_attempted": row[7] or "", "original_filename": row[8] or "Service Attempt.pdf",
+                        "fields": fields, "download_url": f"/dv-pdf/attempts/{int(row[0])}/download",
+                    }
+                    output.setdefault(int(row[1]), []).append(item)
+            return output
     except Exception as exc:
         print(f"[DV SERVICE ATTEMPTS] Unable to enrich DV PDF records: {exc}")
         return {}
-    finally:
-        conn.close()
 
 
-def enrich_dv_service_attempts(records):
-    history = fetch_dv_service_attempts_for_records([row.get("record_id") for row in records])
+def enrich_dv_service_attempts(records, connection=None):
+    history = fetch_dv_service_attempts_for_records([row.get("record_id") for row in records], connection)
     for row in records:
         attempts = history.get(row.get("record_id"), [])
         row["service_attempts"] = attempts
@@ -2967,12 +3024,11 @@ def _ingest_civil_return_email_payloads_for_run(source_folder="inbox", move_to_p
         return {"status": "failed", "source": "graph", "ingested": 0, "error": error_text}
 
 
-def fetch_civil_return_pdf_history_for_records(record_ids):
+def fetch_civil_return_pdf_history_for_records(record_ids, connection=None):
     ids = list(dict.fromkeys(int(rid) for rid in record_ids if rid))
     if not ids:
         return {}
-    conn = get_conn()
-    try:
+    with _document_connection(connection) as conn:
         ensure_civil_return_pdfs_table(conn)
         cur = conn.cursor()
         rows = []
@@ -3042,8 +3098,6 @@ def fetch_civil_return_pdf_history_for_records(record_ids):
                     "download_route": download_route,
                     "downloaded_at": downloaded_at,
                 })
-    finally:
-        conn.close()
     history = {}
     for row in rows:
         item = dict(zip(columns, row))
@@ -3054,9 +3108,9 @@ def fetch_civil_return_pdf_history_for_records(record_ids):
     return history
 
 
-def enrich_civil_return_pdf_history(records):
+def enrich_civil_return_pdf_history(records, connection=None):
     civil_records = [r for r in records if str(r.get("department") or "").lower() == "civil papers"]
-    history_by_record = fetch_civil_return_pdf_history_for_records([r.get("record_id") for r in civil_records])
+    history_by_record = fetch_civil_return_pdf_history_for_records([r.get("record_id") for r in civil_records], connection)
     for row in civil_records:
         history = history_by_record.get(row.get("record_id"), [])
         row["return_pdf_history"] = history
@@ -3081,21 +3135,8 @@ def filter_dv_pdf_records(records, filters):
     }
     address_tokens = re.findall(r"[A-Za-z0-9]+", str(filters.get("address") or "").lower())
 
-    def parse_date_value(value):
-        if not value:
-            return None
-        text = str(value).strip()
-        if not text:
-            return None
-        for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
-            try:
-                return datetime.strptime(text, fmt).date()
-            except ValueError:
-                continue
-        return None
-
-    start_date = parse_date_value(date_start)
-    end_date = parse_date_value(date_end)
+    start_date = _dv_search_date(date_start)
+    end_date = _dv_search_date(date_end)
     last_x_cutoff = None
     if last_x_days:
         try:
@@ -3107,7 +3148,7 @@ def filter_dv_pdf_records(records, filters):
     for row in records:
         row_case = normalize_dv_case_number(row.get("case_number"))
         row_name = (row.get("respondent_name") or "").lower()
-        issue_date = parse_date_value(row.get("issue_date"))
+        issue_date = _dv_search_date(row.get("issue_date"))
         row_address = normalize_address_piece(row.get("reverse_geocode_output") or row.get("address"))
         if case_number and case_number not in row_case:
             continue
@@ -5773,12 +5814,17 @@ def search_all():
             if filters["address"] else None
         )
         mark("address")
+        # End the main read before helpers that may commit their own setup.
+        conn.rollback()
+        records = enrich_civil_return_pdf_history(records, conn)
+        mark("civil_history")
+        if "dv_pdf" in selected_sections:
+            dv_records = read_dv_pdf_records(filters, conn, mark)
+            mark("dv_attempts_or_csv")
     finally:
         conn.close()
-
     mark("close")
-    records = enrich_civil_return_pdf_history(records)
-    mark("civil_history")
+
     grouped = {}
     for r in records:
         dept = r["department"].title()
@@ -5800,10 +5846,6 @@ def search_all():
 
     mark("group")
     if "dv_pdf" in selected_sections:
-        dv_records = read_dv_pdf_records()
-        mark("dv_read")
-        dv_records = filter_dv_pdf_records(dv_records, filters)
-        mark("dv_filter")
         response["DV PDF"] = {
             "count": len(dv_records),
             "records": dv_records,
