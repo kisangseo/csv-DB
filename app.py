@@ -5740,7 +5740,24 @@ def export_download():
 
 
 # Only search reads use this pool. Returning a connection rolls back pending work.
-_search_pool = QueuePool(get_conn, pool_size=2, max_overflow=4, recycle=300, use_lifo=True)
+_search_checkout = threading.local()
+
+
+class _NoWarmConnection(Exception):
+    pass
+
+
+def _connect_search_db():
+    # An idle-count check alone races other requests and stale reconnections.
+    # Only the optional side task is prohibited from opening a new session.
+    if getattr(_search_checkout, "reuse_only", False):
+        raise _NoWarmConnection()
+    return get_conn()
+
+
+# Keep healthy sessions regardless of age. Checkout validation below replaces
+# stale sessions, and pool size still limits each process to two idle sessions.
+_search_pool = QueuePool(_connect_search_db, pool_size=2, max_overflow=4, use_lifo=True)
 
 
 @event.listens_for(_search_pool, "connect")
@@ -5787,17 +5804,29 @@ def _try_background(fn, *args):
     return future
 
 
-def _warm_search_pool():
-    # Start only after authentication, in the worker rather than at import.
-    if not _search_pool.checkedin() and not _search_pool.checkedout():
-        _try_background(_open_search_connection)
+def _warm_search_pool(*, recheck=False):
+    # Called by the worker hook and authenticated page routes (fallback for
+    # hosts that use their own Gunicorn configuration).
+    if (recheck or _search_pool.checkedin() < 2) and not _search_pool.checkedout():
+        _try_background(_open_search_connections)
 
 
-def _open_search_connection():
+app.extensions["warm_search_pool"] = _warm_search_pool
+
+
+def _open_search_connections():
+    held = []
     try:
-        _search_pool.connect().close()
+        # Hold both checkouts so a LIFO pool cannot return the first one twice.
+        for _ in range(2):
+            if _search_pool.checkedout() > len(held):
+                break
+            held.append(_search_pool.connect())
     except Exception:
         app.logger.warning("Search prewarm failed, will connect on demand")
+    finally:
+        for conn in held:
+            conn.close()
 
 
 def _side_search(filters, include_logs, include_dv):
@@ -5811,7 +5840,13 @@ def _side_search(filters, include_logs, include_dv):
         stages.append(f"{name};dur={(now - last) * 1000:.2f}")
         last = now
 
-    conn = _search_pool.connect()
+    if not _search_pool.checkedin():
+        raise _NoWarmConnection()
+    _search_checkout.reuse_only = True
+    try:
+        conn = _search_pool.connect()
+    finally:
+        del _search_checkout.reuse_only
     try:
         stamp("side_connect")
         logs = search_daily_logs(conn, filters) if include_logs else []
@@ -5901,6 +5936,7 @@ def search_all():
     mark("connect")
     timings.append("pool_reused" if conn.info.get("reused") else "pool_new")
     side = None
+    stale_spare = False
     try:
         if not returns_queue and ENABLE_APT_BACKFILL_ON_SEARCH and not _apt_backfill_attempted:
             try:
@@ -5912,8 +5948,14 @@ def search_all():
                 _apt_backfill_attempted = True
         include_logs = not returns_queue and "daily_logs" in selected_sections and not filters["admin_status"]
         include_dv = "dv_pdf" in selected_sections
-        if defer_history and selected_departments and (include_logs or include_dv) and _search_pool.checkedout() < 4:
-            side = _try_background(_side_search, filters.copy(), include_logs, include_dv)
+        parallel_candidate = defer_history and selected_departments and (include_logs or include_dv)
+        if parallel_candidate:
+            if _search_pool.checkedin():
+                side = _try_background(_side_search, filters.copy(), include_logs, include_dv)
+                if side is None:
+                    timings.append("side_busy")
+            else:
+                timings.append("side_no_spare")
         mark("backfill")
         records = [] if returns_queue or not selected_departments else search_by_name(
             conn,
@@ -5952,16 +5994,23 @@ def search_all():
         if side is not None:
             try:
                 daily_logs, dv_records, stages = side.result()
+            except _NoWarmConnection:
+                # An invalidated pool entry can still count as checked in.
+                stale_spare = True
+                side = None
+                timings.append("side_no_spare")
             except Exception:
                 # The optional second connection may be unavailable. Retry the
                 # reads on the main connection, propagating any persistent error.
                 app.logger.warning("Retrying search sections on primary connection")
                 side = None
-                daily_logs = search_daily_logs(conn, filters) if include_logs else []
-                mark("side_retry")
+                timings.append("side_retry")
             else:
                 mark("side_wait")
                 timings.extend(stages)  # Overlap records and Returns timings.
+            if side is None:
+                daily_logs = search_daily_logs(conn, filters) if include_logs else []
+                mark("daily_logs")
         address_details = (
             build_address_details(conn, [
                 ("Records", records),
@@ -5982,6 +6031,8 @@ def search_all():
     finally:
         conn.close()
     mark("close")
+    if parallel_candidate and side is None:
+        _warm_search_pool(recheck=stale_spare)
 
     grouped = {}
     for r in records:
