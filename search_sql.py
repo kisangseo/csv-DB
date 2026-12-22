@@ -261,22 +261,25 @@ def build_search_sql(
     return sql, params
 
 
-def search_by_name(conn, name_query, case_number=None, dob=None, sex=None, race=None, date_start=None, date_end=None, issuing_county=None, last_x_days=None, sid=None, court_doc_types=None, admin_status_values=None, departments=None, address_query=None, limit=100):
+def search_by_name(conn, name_query, case_number=None, dob=None, sex=None, race=None, date_start=None, date_end=None, issuing_county=None, last_x_days=None, sid=None, court_doc_types=None, admin_status_values=None, departments=None, address_query=None, limit=100, timing=None):
     cursor = conn.cursor()
 
-    cursor.execute("SELECT COL_LENGTH('search.records', 'geocode_confidence')")
-    has_geocode_confidence = cursor.fetchone()[0] is not None
+    cursor.execute("""
+        SELECT COL_LENGTH('search.records', 'geocode_confidence'),
+               COL_LENGTH('search.records', 'blob_name')
+    """)
+    confidence_length, blob_length = cursor.fetchone()
+    has_geocode_confidence = confidence_length is not None
     geocode_confidence_select = "geocode_confidence AS geocode_confidence" if has_geocode_confidence else "CAST(NULL AS FLOAT) AS geocode_confidence"
 
-    cursor.execute("SELECT COL_LENGTH('search.records', 'blob_name')")
-    has_blob_name = cursor.fetchone()[0] is not None
+    has_blob_name = blob_length is not None
     blob_name_select = "blob_name AS blob_name" if has_blob_name else "CAST(NULL AS NVARCHAR(512)) AS blob_name"
 
     select_sql = f"""
         record_id,
         COALESCE(full_name, tenant_defendant_or_respondent, resp_name) AS name,
         sid AS sid,
-        FORMAT(date_of_birth, 'yyyy-MM-dd') AS date_of_birth,
+        CONVERT(char(10), date_of_birth, 23) AS date_of_birth,
         facility AS facility,
         case_number AS case_number,
         COALESCE(address, tenant_defendant_or_respondent_address, doc_address, location_of_prior_attempt) AS address,
@@ -287,7 +290,7 @@ def search_by_name(conn, name_query, case_number=None, dob=None, sex=None, race=
         global_id,
         globalid,
         parent_document,
-        FORMAT(created_at, 'yyyy-MM-ddTHH:mm:ss') AS created_at,
+        CONVERT(char(19), created_at, 126) AS created_at,
         COALESCE(served_by, serving_or_attempting_deputy, member_reporting, return_deputy) AS served_by,
         x AS x,
         y AS y,
@@ -296,17 +299,17 @@ def search_by_name(conn, name_query, case_number=None, dob=None, sex=None, race=
         COALESCE(notes, notes_from_attempt) AS notes,
         warrant_type AS warrant_type,
         court_document_type,
-        FORMAT(COALESCE(issue_date, court_issued_date), 'yyyy-MM-dd') AS issue_date,
-        FORMAT(intake_date, 'yyyy-MM-dd') AS intake_date,
-        FORMAT(date_time_attempted, 'yyyy-MM-dd') AS date_time_attempted,
+        CONVERT(char(10), COALESCE(issue_date, court_issued_date), 23) AS issue_date,
+        CONVERT(char(10), intake_date, 23) AS intake_date,
+        CONVERT(char(10), date_time_attempted, 23) AS date_time_attempted,
         FORMAT(date_time_attempted, 'yyyy-MM-ddTHH:mm') AS date_time_attempted_iso,
         FORMAT(date_time_attempted, 'MM-dd-yyyy hh:mm tt') AS date_time_attempted_display,
-        FORMAT(date_time_served, 'yyyy-MM-dd') AS date_time_served,
+        CONVERT(char(10), date_time_served, 23) AS date_time_served,
         FORMAT(date_time_served, 'yyyy-MM-ddTHH:mm') AS date_time_served_iso,
         FORMAT(date_time_served, 'MM-dd-yyyy hh:mm tt') AS date_time_served_display,
-        FORMAT(prior_attempt_date, 'yyyy-MM-dd') AS prior_attempt_date,
-        FORMAT(date_received, 'yyyy-MM-dd') AS date_received,
-        FORMAT(COALESCE(issue_date, court_issued_date, intake_date, date_time_served, date_time_attempted, prior_attempt_date, date_received), 'yyyy-MM-dd') AS record_date,
+        CONVERT(char(10), prior_attempt_date, 23) AS prior_attempt_date,
+        CONVERT(char(10), date_received, 23) AS date_received,
+        CONVERT(char(10), COALESCE(issue_date, court_issued_date, intake_date, date_time_served, date_time_attempted, prior_attempt_date, date_received), 23) AS record_date,
         warrant_status AS warrant_status,
         COALESCE(disposition, administrative_status, service_disp) AS disposition,
         warrant_id_number,
@@ -343,10 +346,16 @@ def search_by_name(conn, name_query, case_number=None, dob=None, sex=None, race=
         address_query=address_query,
     )
 
+    if timing:
+        timing("records_setup")
     cursor.execute(sql, params)
+    if timing:
+        timing("records_execute")
 
     columns = [col[0] for col in cursor.description]
     rows = cursor.fetchall()
+    if timing:
+        timing("records_fetch")
     if limit:
         rows = rows[:limit]
 
