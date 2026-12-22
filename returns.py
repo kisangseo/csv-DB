@@ -425,7 +425,14 @@ def _ensure_returns_tables(conn):
         "created_at": "DATETIME2 NULL",
         "updated_at": "DATETIME2 NULL",
     }
-    for column, definition in required_columns.items():
+    # One metadata round trip on an initialized database. Keep the guarded
+    # ALTER for missing columns in case another worker adds one concurrently.
+    checks = ", ".join(f"COL_LENGTH('search.Returns', '{name}')" for name in required_columns)
+    cur.execute(f"SELECT {checks}")
+    lengths = cur.fetchone()
+    for (column, definition), length in zip(required_columns.items(), lengths):
+        if length is not None:
+            continue
         cur.execute(
             f"IF COL_LENGTH('search.Returns', '{column}') IS NULL "
             f"ALTER TABLE search.Returns ADD [{column}] {definition}"
@@ -659,8 +666,10 @@ def _format_rows(cursor):
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
 
-def search_returns(conn, filters, exclude_uploaded=False):
+def search_returns(conn, filters, exclude_uploaded=False, *, timing=None):
     ensure_returns_tables(conn)
+    if timing:
+        timing("returns_setup")
     clauses = ["is_active = 1"]
     params = []
     if exclude_uploaded:
