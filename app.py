@@ -5,6 +5,7 @@ import re
 import string
 import csv
 import json
+import gzip
 import tempfile
 import threading
 import uuid
@@ -3039,7 +3040,7 @@ def fetch_civil_return_pdf_history_for_records(record_ids, connection=None):
             cur.execute(f"""
             WITH ranked_return_pdfs AS (
                 SELECT
-                    id, record_id, case_number, FORMAT(intake_date, 'yyyy-MM-dd') AS intake_date,
+                    id, record_id, case_number, CONVERT(char(10), intake_date, 23) AS intake_date,
                     email_subject, email_from,
                     FORMAT(email_received_at AT TIME ZONE 'UTC' AT TIME ZONE 'Eastern Standard Time', 'yyyy-MM-dd h:mm tt') AS email_received_at,
                     CASE
@@ -5786,9 +5787,10 @@ def search_all():
             admin_status_values=filters["admin_status_values"],
             departments=selected_departments,
             address_query=filters["address"],
-            limit=None
+            limit=None,
+            timing=mark,
         )
-        mark("records")
+        mark("records_map")
         daily_logs = (
             search_daily_logs(conn, filters)
             if not returns_queue and "daily_logs" in selected_sections and not filters["admin_status"]
@@ -5866,6 +5868,15 @@ def search_all():
     mark("assemble")
     result = jsonify(response)
     mark("json")
+    result.vary.add("Accept-Encoding")
+    if (result.content_length or 0) >= 32768 and request.accept_encodings.best_match(
+        ["gzip", "identity"]
+    ) == "gzip":
+        compressed = gzip.compress(result.get_data(), compresslevel=1, mtime=0)
+        if len(compressed) < result.content_length:
+            result.set_data(compressed)
+            result.headers["Content-Encoding"] = "gzip"
+        mark("gzip")
     timings.append(f"total;dur={(checkpoint - started) * 1000:.2f}")
     result.headers["Server-Timing"] = ", ".join(timings)
     return result
