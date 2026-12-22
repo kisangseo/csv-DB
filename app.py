@@ -5692,6 +5692,16 @@ def export_download():
 def search_all():
     if "user_id" not in session:
         return jsonify({"error": "Unauthorized"}), 401
+    started = checkpoint = time.perf_counter()
+    timings = []
+
+    def mark(stage):
+        # Only fixed stage names and elapsed milliseconds go into the header.
+        nonlocal checkpoint
+        now = time.perf_counter()
+        timings.append(f"{stage};dur={(now - checkpoint) * 1000:.2f}")
+        checkpoint = now
+
     global _apt_backfill_attempted
     filters = parse_search_filters(request.args)
     returns_queue = str(request.args.get("returns_queue") or "").strip().lower() in {"1", "true", "yes"}
@@ -5706,7 +5716,9 @@ def search_all():
         for department in SEARCH_SECTION_RECORD_DEPARTMENTS[key]
     ]
 
+    mark("filters")
     conn = get_conn()
+    mark("connect")
     try:
         if not returns_queue and ENABLE_APT_BACKFILL_ON_SEARCH and not _apt_backfill_attempted:
             try:
@@ -5716,6 +5728,7 @@ def search_all():
                 print(f"WARN apt backfill skipped due to error: {exc}")
             finally:
                 _apt_backfill_attempted = True
+        mark("backfill")
         records = [] if returns_queue or not selected_departments else search_by_name(
             conn,
             filters["query"],
@@ -5734,11 +5747,13 @@ def search_all():
             address_query=filters["address"],
             limit=None
         )
+        mark("records")
         daily_logs = (
             search_daily_logs(conn, filters)
             if not returns_queue and "daily_logs" in selected_sections and not filters["admin_status"]
             else []
         )
+        mark("daily_logs")
         return_records = (
             search_returns(
                 conn,
@@ -5748,6 +5763,7 @@ def search_all():
             if returns_queue or "returns" in selected_sections
             else []
         )
+        mark("returns")
         address_details = (
             build_address_details(conn, [
                 ("Records", records),
@@ -5756,11 +5772,13 @@ def search_all():
             ])
             if filters["address"] else None
         )
+        mark("address")
     finally:
         conn.close()
 
+    mark("close")
     records = enrich_civil_return_pdf_history(records)
-    
+    mark("civil_history")
     grouped = {}
     for r in records:
         dept = r["department"].title()
@@ -5780,8 +5798,12 @@ def search_all():
     for dept in default_departments:
         response.setdefault(dept, {"count": 0, "records": []})
 
+    mark("group")
     if "dv_pdf" in selected_sections:
-        dv_records = filter_dv_pdf_records(read_dv_pdf_records(), filters)
+        dv_records = read_dv_pdf_records()
+        mark("dv_read")
+        dv_records = filter_dv_pdf_records(dv_records, filters)
+        mark("dv_filter")
         response["DV PDF"] = {
             "count": len(dv_records),
             "records": dv_records,
@@ -5799,7 +5821,12 @@ def search_all():
     if address_details is not None:
         response = {"Address Details": address_details, **response}
 
-    return jsonify(response)
+    mark("assemble")
+    result = jsonify(response)
+    mark("json")
+    timings.append(f"total;dur={(checkpoint - started) * 1000:.2f}")
+    result.headers["Server-Timing"] = ", ".join(timings)
+    return result
 
 if __name__ == "__main__":
     app.run(debug=True)
