@@ -301,12 +301,8 @@ def search_by_name(conn, name_query, case_number=None, dob=None, sex=None, race=
         court_document_type,
         CONVERT(char(10), COALESCE(issue_date, court_issued_date), 23) AS issue_date,
         CONVERT(char(10), intake_date, 23) AS intake_date,
-        CONVERT(char(10), date_time_attempted, 23) AS date_time_attempted,
-        FORMAT(date_time_attempted, 'yyyy-MM-ddTHH:mm') AS date_time_attempted_iso,
-        FORMAT(date_time_attempted, 'MM-dd-yyyy hh:mm tt') AS date_time_attempted_display,
-        CONVERT(char(10), date_time_served, 23) AS date_time_served,
-        FORMAT(date_time_served, 'yyyy-MM-ddTHH:mm') AS date_time_served_iso,
-        FORMAT(date_time_served, 'MM-dd-yyyy hh:mm tt') AS date_time_served_display,
+        CONVERT(char(16), CAST(date_time_attempted AS datetime2), 126) AS date_time_attempted_iso,
+        CONVERT(char(16), CAST(date_time_served AS datetime2), 126) AS date_time_served_iso,
         CONVERT(char(10), prior_attempt_date, 23) AS prior_attempt_date,
         CONVERT(char(10), date_received, 23) AS date_received,
         CONVERT(char(10), COALESCE(issue_date, court_issued_date, intake_date, date_time_served, date_time_attempted, prior_attempt_date, date_received), 23) AS record_date,
@@ -359,7 +355,22 @@ def search_by_name(conn, name_query, case_number=None, dob=None, sex=None, race=
     if limit:
         rows = rows[:limit]
 
-    return [dict(zip(columns, row)) for row in rows]
+    records = [dict(zip(columns, row)) for row in rows]
+    # Transfer each timestamp once. Preserve the date and display fields
+    # consumed by Civil Papers grouping, editing and exports.
+    for record in records:
+        for field in ("date_time_attempted", "date_time_served"):
+            value = record[field + "_iso"]
+            record[field] = value[:10] if value else None
+            display = None
+            if value:
+                hour = int(value[11:13])
+                display = (
+                    f"{value[5:7]}-{value[8:10]}-{value[:4]} "
+                    f"{hour % 12 or 12:02d}:{value[14:16]} {'PM' if hour >= 12 else 'AM'}"
+                )
+            record[field + "_display"] = display
+    return records
 
 
 print("🔥 USING CAST DATE VERSION 🔥")
