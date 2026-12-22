@@ -173,7 +173,7 @@
         <div id="dynamicFields" class="dynamic-fields"></div>
         <div class="modal-actions">
           <button type="button" id="saveRecordBtn">Save</button>
-          <button type="button" id="cancelRecordBtn" class="secondary-btn">Cancel</button>
+          <button type="button" id="cancelRecordBtn">Cancel</button>
         </div>
         <p id="modalStatus"></p>
       </div>
@@ -769,11 +769,8 @@
           }
 
           if (field === "address" && tableName === "BCSO Active Warrants" && isBcsoAdd) {
-            const row = document.createElement("div");
-            row.className = "address-fields-inline";
-
             const lkaCol = document.createElement("div");
-            lkaCol.className = "address-main-col";
+            lkaCol.className = "modal-field";
             const lkaLabel = document.createElement("label");
             lkaLabel.textContent = FIELD_LABELS.lka_address;
             const lkaInput = document.createElement("input");
@@ -785,7 +782,7 @@
             lkaCol.appendChild(lkaInput);
 
             const aptCol = document.createElement("div");
-            aptCol.className = "address-apt-col";
+            aptCol.className = "modal-field";
             const aptLabel = document.createElement("label");
             aptLabel.textContent = BCSO_VIRTUAL_FIELDS.apt_unit;
             const aptInput = document.createElement("input");
@@ -796,8 +793,7 @@
             aptCol.appendChild(aptLabel);
             aptCol.appendChild(aptInput);
 
-            const zipCol = document.createElement("div");
-            zipCol.className = "address-apt-col";
+
             const zipLabel = document.createElement("label");
             zipLabel.textContent = FIELD_LABELS.zip_code;
             const zipInput = document.createElement("input");
@@ -805,13 +801,9 @@
             zipInput.dataset.field = "zip_code";
             zipInput.type = "text";
             zipInput.value = values.zip_code ?? "";
-            zipCol.appendChild(zipLabel);
-            zipCol.appendChild(zipInput);
-
-            row.appendChild(lkaCol);
-            row.appendChild(aptCol);
-            row.appendChild(zipCol);
-            wrapper.appendChild(row);
+            // Use the form grid for LKA and Apt/Unit, keeping Zip on its own row.
+            fieldsDiv.append(lkaCol, aptCol);
+            wrapper.append(zipLabel, zipInput);
           } else if (field === "address" && tableName === "BCSO Active Warrants") {
             const row = document.createElement("div");
             row.className = "address-fields-inline";
