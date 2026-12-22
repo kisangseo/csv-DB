@@ -1181,9 +1181,10 @@
         const details = [
           ["X", row.x],
           ["Y", row.y],
-          ["XY Confidence", formatGeocodeConfidencePercent(row.geocode_confidence)],
           ["Sex", row.sex],
-          ["Race", row.race]
+          ["Race", row.race],
+          ["XY Confidence", formatGeocodeConfidencePercent(row.geocode_confidence)],
+          ["SID", toCellText(row.sid) || "—"]
         ];
 
         const detailsList = document.createElement("ul");
