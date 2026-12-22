@@ -2569,6 +2569,56 @@
         return section;
       }
 
+      function deferredHistoryLoader(info, dept, content, render, isCurrent) {
+        let loading = false;
+        let rendered = false;
+        return async function loadHistory() {
+          if (loading || rendered || !isCurrent()) return;
+          loading = true;
+          content.textContent = "Loading records and history…";
+          try {
+            const response = await fetch("/search-history", {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({token: info.history_token}),
+            });
+            if (!isCurrent()) return;
+            if ([401, 403].includes(response.status)) {
+              content.textContent = "Session or results expired. Run the search again.";
+              return;
+            }
+            if (!response.ok) throw new Error("History unavailable");
+            const history = await response.json();
+            if (!isCurrent()) return;
+            for (const row of info.records) {
+              const items = history[row.record_id] || [];
+              if (dept === "DV PDF") {
+                row.service_attempts = items;
+                row.attempt_count = items.length;
+              } else {
+                row.return_pdf_history = items;
+                row.has_return_pdf = items.length > 0;
+                row.return_pdf_count = items.length;
+                row.return_pdf_download = items[0]?.download_url || "";
+              }
+            }
+            content.replaceChildren();
+            render();
+            rendered = true;
+          } catch (error) {
+            if (!isCurrent()) return;
+            content.textContent = "Could not load history. ";
+            const retry = document.createElement("button");
+            retry.type = "button";
+            retry.textContent = "Retry";
+            retry.addEventListener("click", loadHistory);
+            content.appendChild(retry);
+          } finally {
+            loading = false;
+          }
+        };
+      }
+
       async function search(eventOrOptions) {
         const options = (eventOrOptions && typeof eventOrOptions === "object" && typeof eventOrOptions.preventDefault !== "function")
           ? eventOrOptions
@@ -2609,6 +2659,7 @@
         const filterPayload = getCurrentSearchFilters();
         lastSearchFilters = {...filterPayload};
         const params = new URLSearchParams(filterPayload);
+        if (!options.returnsQueue) params.set("defer_history", "1");
         if (options.returnsQueue) {
           params.set("returns_queue", "1");
         }
@@ -2676,7 +2727,7 @@
               "returns": "Returns",
             };
             const baseTitle = DISPLAY_NAMES[dept.toLowerCase()] || dept;
-            const civilDisplayRows = dept.toLowerCase() === "civil papers" ? buildCivilDisplayRows(rows) : [];
+            let civilDisplayRows = dept.toLowerCase() === "civil papers" ? buildCivilDisplayRows(rows) : [];
             const displayedCount = dept.toLowerCase() === "civil papers" ? civilDisplayRows.length : count;
             let recordLabel = `${displayedCount} record${displayedCount !== 1 ? "s" : ""}`;
             title.textContent = `▶ ${baseTitle} — ${recordLabel}`;
@@ -2751,300 +2802,192 @@
               title.textContent = `▼ ${baseTitle} — ${recordLabel}`;
             }
 
+            const loadHistory = info.history_token
+              ? deferredHistoryLoader(info, dept, content, () => {
+                  // Grouping copies rows, so rebuild after attaching the history.
+                  if (dept === "Civil Papers") civilDisplayRows = buildCivilDisplayRows(rows);
+                  renderTable();
+                }, () => div.isConnected && requestGeneration === searchGeneration)
+              : null;
             title.style.cursor = "pointer";
             title.addEventListener("click", () => {
               const collapsed = content.classList.toggle("collapsed");
+              if (!collapsed && loadHistory) loadHistory();
               title.textContent = `${collapsed ? "▶" : "▼"} ${baseTitle} — ${recordLabel}`;
             });
 
-            const table = document.createElement("table");
-            if (dept.toLowerCase() === "civil papers") {
-              table.classList.add("civil-papers-table");
-            }
-            let headers = [];
-            if (dept.toLowerCase() === "bcso active warrants") {
-              headers = ["Issuing County","Case Number","Warrant ID Number","Warrant Type","Issue Date","Warrant Status","Name","Date of Birth","LKA","Notes"];
-            } else if (dept.toLowerCase() === "active warrants") {
-              headers = ["Name","Case Number","Issue Date","Date of Birth","Sex","Race","Issuing County","1st Charge"];
-            } else if (dept.toLowerCase() === "baltimore jail population" || dept.toLowerCase() === "doc jail population") {
-              headers = ["SID","Name","Date of Birth","Facility"];
-            } else if (dept.toLowerCase() === "landlord tenant") {
-              headers = ["Tenant Name","Case Number","Address","City/State","TenantZip","APT/Unit","Court Document Type","Event Date","Current Disposition"];
-            } else if (dept.toLowerCase() === "field services department") {
-              headers = ["Name","Case Number","Address","City/State","TenantZip","APT/Unit","Event Type","Event Date","Case Type"];
-            } else if (dept.toLowerCase() === "dv pdf") {
-              headers = ["Case Number","Respondent Name","Issue Date","Respondent Address","Order Type","Order Disposition","Status"];
-            } else if (dept.toLowerCase() === "civil papers") {
-              headers = ["Intake Date","Case Number","Court Document Type","Court Issued Date","Tenant, Defendant, or Respondent Name","Tenant, Defendant or Respondent Address","Petitioner or Plaintiff Name","Administrative Status","Served By","Comments"];
-            } else if (dept.toLowerCase() === "daily logs") {
-              headers = ["Event Number","Arrival Time","Event Status","Activity Type","Address","Notes","Additional Report","Deputy Name","Radio ID"];
-            } else if (dept.toLowerCase() === "returns") {
-              headers = ["Case Number","Respondent","Petitioner","Service Disposition","Status","Date Attempted / Served","Deputy Reporting"];
-            } else {
-              headers = ["Name","Case Number","Address","APT/Unit","Court Document Type","Event Date","Current Disposition"];            }
-            const showActions = dept.toLowerCase() !== "daily logs";
-            if (showActions) headers.push("Actions");
-
-            const thead = document.createElement("thead");
-            const headerRow = document.createElement("tr");
-            headers.forEach((h, headerIndex) => {
-              const th = document.createElement("th");
-              th.textContent = h;
-              if (dept.toLowerCase() === "returns") {
-                wireReturnsHeaderSort(table, th, headerIndex, h);
-              } else if (/date/i.test(h) || h === "Arrival Time") {
-                wireDateHeaderSort(table, th, headerIndex);
+            function renderTable() {
+              const table = document.createElement("table");
+              if (dept.toLowerCase() === "civil papers") {
+                table.classList.add("civil-papers-table");
               }
-              headerRow.appendChild(th);
-            });
-            thead.appendChild(headerRow);
-            table.appendChild(thead);
+              let headers = [];
+              if (dept.toLowerCase() === "bcso active warrants") {
+                headers = ["Issuing County","Case Number","Warrant ID Number","Warrant Type","Issue Date","Warrant Status","Name","Date of Birth","LKA","Notes"];
+              } else if (dept.toLowerCase() === "active warrants") {
+                headers = ["Name","Case Number","Issue Date","Date of Birth","Sex","Race","Issuing County","1st Charge"];
+              } else if (dept.toLowerCase() === "baltimore jail population" || dept.toLowerCase() === "doc jail population") {
+                headers = ["SID","Name","Date of Birth","Facility"];
+              } else if (dept.toLowerCase() === "landlord tenant") {
+                headers = ["Tenant Name","Case Number","Address","City/State","TenantZip","APT/Unit","Court Document Type","Event Date","Current Disposition"];
+              } else if (dept.toLowerCase() === "field services department") {
+                headers = ["Name","Case Number","Address","City/State","TenantZip","APT/Unit","Event Type","Event Date","Case Type"];
+              } else if (dept.toLowerCase() === "dv pdf") {
+                headers = ["Case Number","Respondent Name","Issue Date","Respondent Address","Order Type","Order Disposition","Status"];
+              } else if (dept.toLowerCase() === "civil papers") {
+                headers = ["Intake Date","Case Number","Court Document Type","Court Issued Date","Tenant, Defendant, or Respondent Name","Tenant, Defendant or Respondent Address","Petitioner or Plaintiff Name","Administrative Status","Served By","Comments"];
+              } else if (dept.toLowerCase() === "daily logs") {
+                headers = ["Event Number","Arrival Time","Event Status","Activity Type","Address","Notes","Additional Report","Deputy Name","Radio ID"];
+              } else if (dept.toLowerCase() === "returns") {
+                headers = ["Case Number","Respondent","Petitioner","Service Disposition","Status","Date Attempted / Served","Deputy Reporting"];
+              } else {
+                headers = ["Name","Case Number","Address","APT/Unit","Court Document Type","Event Date","Current Disposition"];            }
+              const showActions = dept.toLowerCase() !== "daily logs";
+              if (showActions) headers.push("Actions");
 
-            const tbody = document.createElement("tbody");
-            const rowsToRender = dept.toLowerCase() === "civil papers"
-              ? civilDisplayRows.map((entry) => entry.parent)
-              : rows;
-            rowsToRender.forEach(row => {
-              const tr = document.createElement("tr");
-              if (dept.toLowerCase() === "returns") {
-                tr.dataset.lastActionAt = row.last_action_at || "";
-              }
-              if (dept.toLowerCase() === "returns" && options.returnsQueue) {
-                tr.dataset.returnsQueue = "true";
-                tr.dataset.includeUploaded = options.includeUploaded ? "true" : "false";
-              }
-              applyStatusRowColor(tr, row, dept);
-              const dataHeaders = showActions ? headers.slice(0, -1) : headers;
-              const cells = dataHeaders.map(h => getCellDisplayValue(h, row, dataHeaders, dept));
-
-              cells.forEach((val, index) => {
-                const td = document.createElement("td");
-                const headerLabel = dataHeaders[index];
-                if (headerLabel === "PDF Download" && val) {
-                  const link = document.createElement("a");
-                  link.href = val;
-                  link.target = "_blank";
-                  link.rel = "noopener noreferrer";
-                  link.textContent = "Download PDF";
-                  td.appendChild(link);
-                } else if (dept.toLowerCase() === "returns" && headerLabel === "Service Disposition") {
-                  td.appendChild(createReturnBadge(val, "disposition"));
-                } else if (dept.toLowerCase() === "returns" && headerLabel === "Status") {
-                  const badge = createReturnBadge(val, "status");
-                  badge.classList.add("return-table-status-badge");
-                  td.appendChild(badge);
-                  if (row.hard_copy_required) {
-                    const hardCopyBadge = document.createElement("span");
-                    hardCopyBadge.className = "return-badge return-hard-copy-badge return-hard-copy-table-badge";
-                    hardCopyBadge.textContent = "HARD COPY";
-                    td.appendChild(hardCopyBadge);
-                  }
-                } else {
-                  td.textContent = toCellText(val);
+              const thead = document.createElement("thead");
+              const headerRow = document.createElement("tr");
+              headers.forEach((h, headerIndex) => {
+                const th = document.createElement("th");
+                th.textContent = h;
+                if (dept.toLowerCase() === "returns") {
+                  wireReturnsHeaderSort(table, th, headerIndex, h);
+                } else if (/date/i.test(h) || h === "Arrival Time") {
+                  wireDateHeaderSort(table, th, headerIndex);
                 }
-                tr.appendChild(td);
+                headerRow.appendChild(th);
               });
+              thead.appendChild(headerRow);
+              table.appendChild(thead);
 
-              const actionsTd = showActions ? document.createElement("td") : null;
-              if (actionsTd) actionsTd.className = "table-actions-cell";
-              const deptKey = (dept || "").toLowerCase();
-              const isActionableDept = ACTIONABLE_DEPARTMENTS.has(deptKey);
-              const isLandlordTenantDept = LANDLORD_TENANT_DEPARTMENTS.has(deptKey);
-              const isDvPdf = deptKey === "dv pdf";
-              const isReturns = deptKey === "returns";
-
-              if (!showActions) {
-                // Daily Logs is a read-only view of dbo.esri_events.
-              } else if (isReturns) {
-                const downloadBtn = document.createElement("a");
-                downloadBtn.textContent = row.has_pdf ? "Download PDF" : "PDF unavailable";
-                downloadBtn.className = "table-action-btn return-download-link";
-                if (row.has_pdf) {
-                  downloadBtn.href = `/returns/${row.mdec_return_id}/download`;
-                } else {
-                  downloadBtn.setAttribute("aria-disabled", "true");
-                  downloadBtn.classList.add("disabled");
+              const tbody = document.createElement("tbody");
+              const rowsToRender = dept.toLowerCase() === "civil papers"
+                ? civilDisplayRows.map((entry) => entry.parent)
+                : rows;
+              rowsToRender.forEach(row => {
+                const tr = document.createElement("tr");
+                if (dept.toLowerCase() === "returns") {
+                  tr.dataset.lastActionAt = row.last_action_at || "";
                 }
-                downloadBtn.addEventListener("click", (event) => downloadReturnPdf(event, downloadBtn));
-                const processingIndicator = createReturnProcessingIndicator(row);
-                if (processingIndicator) actionsTd.appendChild(processingIndicator);
-                actionsTd.appendChild(downloadBtn);
-              } else if (isDvPdf) {
-                const editBtn = document.createElement("button");
-                editBtn.type = "button";
-                editBtn.textContent = "Edit";
-                editBtn.className = "table-action-btn";
+                if (dept.toLowerCase() === "returns" && options.returnsQueue) {
+                  tr.dataset.returnsQueue = "true";
+                  tr.dataset.includeUploaded = options.includeUploaded ? "true" : "false";
+                }
+                applyStatusRowColor(tr, row, dept);
+                const dataHeaders = showActions ? headers.slice(0, -1) : headers;
+                const cells = dataHeaders.map(h => getCellDisplayValue(h, row, dataHeaders, dept));
 
-                const cancelBtn = document.createElement("button");
-                cancelBtn.type = "button";
-                cancelBtn.textContent = "Cancel";
-                cancelBtn.className = "table-action-btn danger-btn";
-                cancelBtn.style.display = "none";
-
-                const mapHeaderToField = (headerLabel) => {
-                  if (headerLabel === "Case Number") return "case_number";
-                  if (headerLabel === "Respondent Name") return "respondent_name";
-                  if (headerLabel === "Issue Date") return "issue_date";
-                  if (headerLabel === "Respondent Address") return "reverse_geocode_output";
-                  if (headerLabel === "Order Type") return "order_type";
-                  if (headerLabel === "Order Disposition") return "order_disposition";
-                  return null;
-                };
-
-                editBtn.addEventListener("click", async () => {
-                  if (!CAN_EDIT) {
-                    alert("You do not have permission to edit records.");
-                    return;
-                  }
-
-                  const isEditing = actionsTd.dataset.editing === "true";
-                  if (!isEditing) {
-                    dataHeaders.forEach((headerLabel, index) => {
-                      const key = mapHeaderToField(headerLabel);
-                      if (!key) return;
-                      const td = tr.children[index];
-                      const input = document.createElement("input");
-                      input.type = "text";
-                      input.value = row[key] || "";
-                      input.dataset.dvField = key;
-                      td.innerHTML = "";
-                      td.appendChild(input);
-                    });
-                    actionsTd.dataset.editing = "true";
-                    editBtn.textContent = "Save";
-                    cancelBtn.style.display = "inline-block";
-                    return;
-                  }
-
-                  const fields = {};
-                  tr.querySelectorAll("input[data-dv-field]").forEach((input) => {
-                    fields[input.dataset.dvField] = input.value.trim();
-                  });
-
-                  const response = await fetch(`${window.location.origin}/dv-pdf/records/${row.record_id}`, {
-                    method: "PATCH",
-                    headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify({fields})
-                  });
-                  if (!response.ok) {
-                    let errText = "Unable to save DV record.";
-                    try {
-                      const err = await response.json();
-                      errText = err.error || errText;
-                    } catch (_) {}
-                    alert(errText);
-                    return;
-                  }
-
-                  Object.keys(fields).forEach((k) => { row[k] = fields[k]; });
-                  updateRenderedRowCells(tr, row, dataHeaders, dept);
-                  actionsTd.dataset.editing = "";
-                  editBtn.textContent = "Edit";
-                  cancelBtn.style.display = "none";
-                });
-
-                cancelBtn.addEventListener("click", () => {
-                  updateRenderedRowCells(tr, row, dataHeaders, dept);
-                  actionsTd.dataset.editing = "";
-                  editBtn.textContent = "Edit";
-                  cancelBtn.style.display = "none";
-                });
-
-                actionsTd.appendChild(editBtn);
-                actionsTd.appendChild(cancelBtn);
-                appendDvCaseFileActions(actionsTd, row.case_number || "", row.record_id || "");
-              } else if (isActionableDept) {
-                const editBtn = document.createElement("button");
-                editBtn.type = "button";
-                editBtn.textContent = "Edit";
-                editBtn.className = "table-action-btn";
-                editBtn.addEventListener("click", async () => {
-                  if (!CAN_EDIT) {
-                    alert("You do not have permission to edit records.");
-                    return;
-                  }
-
-                  if (!isLandlordTenantDept) {
-                    const {tableName, out} = mapRowToFields(dept, row);
-                    const isBcsoActiveWarrants = deptKey === "bcso active warrants";
-                    openModal({
-                      mode: "edit",
-                      tableName,
-                      values: out,
-                      recordId: row.record_id,
-                      onSave: isBcsoActiveWarrants
-                        ? ({savedFields, savedTableName, responseData}) => {
-                            mergeEditedFieldsIntoRow(savedTableName, row, savedFields);
-                            if (Array.isArray(responseData?.edits)) {
-                              row.edits = responseData.edits;
-                            }
-                            updateRenderedRowCells(tr, row, dataHeaders, dept);
-                            renderWarrantCounts(header, rows);
-                            refreshOpenBcsoDetailRow(tr, row);
-                          }
-                        : null
-                    });
-                    return;
-                  }
-
-                  const isEditing = actionsTd.dataset.editing === "true";
-                  const addressIndex = dataHeaders.indexOf("Address");
-                  const aptIndex = dataHeaders.indexOf("APT/Unit");
-                  if (addressIndex === -1 || aptIndex === -1) {
-                    return;
-                  }
-
-                  if (!isEditing) {
-                    const addressTd = tr.children[addressIndex];
-                    const aptTd = tr.children[aptIndex];
-                    const addressInput = document.createElement("input");
-                    addressInput.type = "text";
-                    addressInput.value = row.address || "";
-                    addressInput.dataset.inlineField = "address";
-                    const aptInput = document.createElement("input");
-                    aptInput.type = "text";
-                    aptInput.value = row.apt || "";
-                    aptInput.dataset.inlineField = "apt";
-                    addressTd.innerHTML = "";
-                    aptTd.innerHTML = "";
-                    addressTd.appendChild(addressInput);
-                    aptTd.appendChild(aptInput);
-                    actionsTd.dataset.editing = "true";
-                    editBtn.textContent = "Save";
-                    if (deleteBtn) {
-                      deleteBtn.textContent = "Cancel";
-                      deleteBtn.style.display = "inline-block";
+                cells.forEach((val, index) => {
+                  const td = document.createElement("td");
+                  const headerLabel = dataHeaders[index];
+                  if (headerLabel === "PDF Download" && val) {
+                    const link = document.createElement("a");
+                    link.href = val;
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.textContent = "Download PDF";
+                    td.appendChild(link);
+                  } else if (dept.toLowerCase() === "returns" && headerLabel === "Service Disposition") {
+                    td.appendChild(createReturnBadge(val, "disposition"));
+                  } else if (dept.toLowerCase() === "returns" && headerLabel === "Status") {
+                    const badge = createReturnBadge(val, "status");
+                    badge.classList.add("return-table-status-badge");
+                    td.appendChild(badge);
+                    if (row.hard_copy_required) {
+                      const hardCopyBadge = document.createElement("span");
+                      hardCopyBadge.className = "return-badge return-hard-copy-badge return-hard-copy-table-badge";
+                      hardCopyBadge.textContent = "HARD COPY";
+                      td.appendChild(hardCopyBadge);
                     }
-                    return;
+                  } else {
+                    td.textContent = toCellText(val);
                   }
-
-                  await saveLandlordTenantInlineEdit(row, tr, dataHeaders, actionsTd, editBtn, deleteBtn);
+                  tr.appendChild(td);
                 });
-                actionsTd.appendChild(editBtn);
 
-                let deleteBtn = null;
-                if (!isLandlordTenantDept && deptKey !== "civil papers") {
-                  deleteBtn = document.createElement("button");
-                  deleteBtn.type = "button";
-                  deleteBtn.textContent = "Delete";
-                  deleteBtn.className = "table-action-btn danger-btn";
-                  deleteBtn.addEventListener("click", async () => {
-                    if (!CAN_DELETE) {
-                      alert("You do not have permission to delete records.");
+                const actionsTd = showActions ? document.createElement("td") : null;
+                if (actionsTd) actionsTd.className = "table-actions-cell";
+                const deptKey = (dept || "").toLowerCase();
+                const isActionableDept = ACTIONABLE_DEPARTMENTS.has(deptKey);
+                const isLandlordTenantDept = LANDLORD_TENANT_DEPARTMENTS.has(deptKey);
+                const isDvPdf = deptKey === "dv pdf";
+                const isReturns = deptKey === "returns";
+
+                if (!showActions) {
+                  // Daily Logs is a read-only view of dbo.esri_events.
+                } else if (isReturns) {
+                  const downloadBtn = document.createElement("a");
+                  downloadBtn.textContent = row.has_pdf ? "Download PDF" : "PDF unavailable";
+                  downloadBtn.className = "table-action-btn return-download-link";
+                  if (row.has_pdf) {
+                    downloadBtn.href = `/returns/${row.mdec_return_id}/download`;
+                  } else {
+                    downloadBtn.setAttribute("aria-disabled", "true");
+                    downloadBtn.classList.add("disabled");
+                  }
+                  downloadBtn.addEventListener("click", (event) => downloadReturnPdf(event, downloadBtn));
+                  const processingIndicator = createReturnProcessingIndicator(row);
+                  if (processingIndicator) actionsTd.appendChild(processingIndicator);
+                  actionsTd.appendChild(downloadBtn);
+                } else if (isDvPdf) {
+                  const editBtn = document.createElement("button");
+                  editBtn.type = "button";
+                  editBtn.textContent = "Edit";
+                  editBtn.className = "table-action-btn";
+
+                  const cancelBtn = document.createElement("button");
+                  cancelBtn.type = "button";
+                  cancelBtn.textContent = "Cancel";
+                  cancelBtn.className = "table-action-btn danger-btn";
+                  cancelBtn.style.display = "none";
+
+                  const mapHeaderToField = (headerLabel) => {
+                    if (headerLabel === "Case Number") return "case_number";
+                    if (headerLabel === "Respondent Name") return "respondent_name";
+                    if (headerLabel === "Issue Date") return "issue_date";
+                    if (headerLabel === "Respondent Address") return "reverse_geocode_output";
+                    if (headerLabel === "Order Type") return "order_type";
+                    if (headerLabel === "Order Disposition") return "order_disposition";
+                    return null;
+                  };
+
+                  editBtn.addEventListener("click", async () => {
+                    if (!CAN_EDIT) {
+                      alert("You do not have permission to edit records.");
                       return;
                     }
 
-                    const confirmed = window.confirm("Are you sure you want to delete this record?");
-                    if (!confirmed) {
+                    const isEditing = actionsTd.dataset.editing === "true";
+                    if (!isEditing) {
+                      dataHeaders.forEach((headerLabel, index) => {
+                        const key = mapHeaderToField(headerLabel);
+                        if (!key) return;
+                        const td = tr.children[index];
+                        const input = document.createElement("input");
+                        input.type = "text";
+                        input.value = row[key] || "";
+                        input.dataset.dvField = key;
+                        td.innerHTML = "";
+                        td.appendChild(input);
+                      });
+                      actionsTd.dataset.editing = "true";
+                      editBtn.textContent = "Save";
+                      cancelBtn.style.display = "inline-block";
                       return;
                     }
 
-                    const response = await fetch(`${window.location.origin}/records/${row.record_id}`, {
-                      method: "DELETE"
+                    const fields = {};
+                    tr.querySelectorAll("input[data-dv-field]").forEach((input) => {
+                      fields[input.dataset.dvField] = input.value.trim();
                     });
 
+                    const response = await fetch(`${window.location.origin}/dv-pdf/records/${row.record_id}`, {
+                      method: "PATCH",
+                      headers: {"Content-Type": "application/json"},
+                      body: JSON.stringify({fields})
+                    });
                     if (!response.ok) {
-                      let errText = "Unable to delete record.";
+                      let errText = "Unable to save DV record.";
                       try {
                         const err = await response.json();
                         errText = err.error || errText;
@@ -3053,161 +2996,280 @@
                       return;
                     }
 
-                    const detailRow = tr.nextElementSibling;
-                    if (detailRow?.classList.contains("bcso-edit-history-row")) {
-                      detailRow.remove();
+                    Object.keys(fields).forEach((k) => { row[k] = fields[k]; });
+                    updateRenderedRowCells(tr, row, dataHeaders, dept);
+                    actionsTd.dataset.editing = "";
+                    editBtn.textContent = "Edit";
+                    cancelBtn.style.display = "none";
+                  });
+
+                  cancelBtn.addEventListener("click", () => {
+                    updateRenderedRowCells(tr, row, dataHeaders, dept);
+                    actionsTd.dataset.editing = "";
+                    editBtn.textContent = "Edit";
+                    cancelBtn.style.display = "none";
+                  });
+
+                  actionsTd.appendChild(editBtn);
+                  actionsTd.appendChild(cancelBtn);
+                  appendDvCaseFileActions(actionsTd, row.case_number || "", row.record_id || "");
+                } else if (isActionableDept) {
+                  const editBtn = document.createElement("button");
+                  editBtn.type = "button";
+                  editBtn.textContent = "Edit";
+                  editBtn.className = "table-action-btn";
+                  editBtn.addEventListener("click", async () => {
+                    if (!CAN_EDIT) {
+                      alert("You do not have permission to edit records.");
+                      return;
                     }
-                    tr.remove();
-                    if (deptKey === "bcso active warrants") {
-                      const index = rows.indexOf(row);
-                      if (index !== -1) rows.splice(index, 1);
-                      recordLabel = `${rows.length} record${rows.length !== 1 ? "s" : ""}`;
-                      const arrow = content.classList.contains("collapsed") ? "▶" : "▼";
-                      title.textContent = `${arrow} ${baseTitle} — ${recordLabel}`;
-                      renderWarrantCounts(header, rows);
-                    }
-                  });
-                  actionsTd.appendChild(deleteBtn);
-                } else {
-                  deleteBtn = document.createElement("button");
-                  deleteBtn.type = "button";
-                  deleteBtn.textContent = "Cancel";
-                  deleteBtn.className = "table-action-btn danger-btn";
-                  deleteBtn.style.display = "none";
-                  deleteBtn.addEventListener("click", () => {
-                    resetLandlordTenantInlineEditState(row, tr, dataHeaders, actionsTd, editBtn, deleteBtn);
-                  });
-                  actionsTd.appendChild(deleteBtn);
-                }
-                if (deptKey === "civil papers") {
-                  appendCivilPaperFileActions(actionsTd, row);
-                } else if (deptKey === "warrant of restitution") {
-                  appendWorFileActions(actionsTd, row);
-                }
-              } else {
-                actionsTd.textContent = "—";
-              }
 
-              if (actionsTd) tr.appendChild(actionsTd);
-
-              if (deptKey === "bcso active warrants") {
-                tr.classList.add("bcso-edit-history-parent");
-                tr.title = "Click to show warrant details and edit history";
-                tr.addEventListener("click", (event) => {
-                  if (isInteractiveRowClickTarget(event.target)) return;
-                  toggleBcsoDetailRow(tr, row, headers.length);
-                });
-              }
-
-              tbody.appendChild(tr);
-
-              if (deptKey === "dv pdf" && Number(row.attempt_count || 0) > 0) {
-                const detailRow = createDvAttemptDetailRow(row, headers.length);
-                tr.classList.add("dv-attempt-parent-row");
-                tr.title = "Click to view service attempts";
-                tr.tabIndex = 0;
-                tr.setAttribute("aria-expanded", "false");
-                tr.addEventListener("click", (event) => {
-                  if (isInteractiveRowClickTarget(event.target)) return;
-                  toggleDvAttemptDetailRow(tr, detailRow);
-                });
-                tr.addEventListener("keydown", (event) => {
-                  if (event.key !== "Enter" && event.key !== " ") return;
-                  event.preventDefault();
-                  toggleDvAttemptDetailRow(tr, detailRow);
-                });
-                tbody.appendChild(detailRow);
-              }
-
-              if (deptKey === "returns") {
-                tr.classList.add("return-parent-row");
-                tr.title = "Click to view entry details and activity log";
-                tr.addEventListener("click", (event) => {
-                  if (event.target.closest("a, button, input, select, textarea")) return;
-                  toggleReturnDetailRow(tr, row, headers.length);
-                });
-              }
-
-              if (dept.toLowerCase() === "civil papers") {
-                const civilEntry = civilDisplayRows.find((entry) => entry.parent.record_id === row.record_id);
-                const childRows = (civilEntry && civilEntry.children) || [];
-                childRows.forEach((child) => {
-                  const childTr = document.createElement("tr");
-                  childTr.className = "civil-child-row";
-                  applyStatusRowColor(childTr, child, dept);
-                  childTr.style.display = "none";
-                  const childCells = dataHeaders.map((h) => getCellDisplayValue(h, child, dataHeaders, dept));
-                  childCells.forEach((val) => {
-                    const td = document.createElement("td");
-                    td.textContent = toCellText(val);
-                    childTr.appendChild(td);
-                  });
-                  const childActionsTd = document.createElement("td");
-                  childActionsTd.className = "table-actions-cell";
-                  if (isActionableDept) {
-                    const childEditBtn = document.createElement("button");
-                    childEditBtn.type = "button";
-                    childEditBtn.textContent = "Edit";
-                    childEditBtn.className = "table-action-btn";
-                    childEditBtn.addEventListener("click", () => {
-                      if (!CAN_EDIT) {
-                        alert("You do not have permission to edit records.");
-                        return;
-                      }
-                      const {tableName, out} = mapRowToFields(dept, child);
+                    if (!isLandlordTenantDept) {
+                      const {tableName, out} = mapRowToFields(dept, row);
+                      const isBcsoActiveWarrants = deptKey === "bcso active warrants";
                       openModal({
                         mode: "edit",
                         tableName,
                         values: out,
-                        recordId: child.record_id,
-                        onSave: ({savedFields}) => {
-                          mergeEditedFieldsIntoRow(tableName, child, savedFields);
-                          child.served_by_display = getCivilServedByValue(child);
-                          updateRenderedRowCells(childTr, child, dataHeaders, dept);
-                        }
+                        recordId: row.record_id,
+                        onSave: isBcsoActiveWarrants
+                          ? ({savedFields, savedTableName, responseData}) => {
+                              mergeEditedFieldsIntoRow(savedTableName, row, savedFields);
+                              if (Array.isArray(responseData?.edits)) {
+                                row.edits = responseData.edits;
+                              }
+                              updateRenderedRowCells(tr, row, dataHeaders, dept);
+                              renderWarrantCounts(header, rows);
+                              refreshOpenBcsoDetailRow(tr, row);
+                            }
+                          : null
                       });
-                    });
-                    childActionsTd.appendChild(childEditBtn);
-                    if (dept.toLowerCase() === "civil papers") {
-                      appendCivilPaperFileActions(childActionsTd, child);
+                      return;
                     }
-                  } else {
-                    childActionsTd.textContent = "—";
-                  }
-                  childTr.appendChild(childActionsTd);
-                  tbody.appendChild(childTr);
-                });
 
-                const historyRow = createCivilReturnHistoryRow(row, headers.length);
-                if (historyRow) {
-                  tbody.appendChild(historyRow);
+                    const isEditing = actionsTd.dataset.editing === "true";
+                    const addressIndex = dataHeaders.indexOf("Address");
+                    const aptIndex = dataHeaders.indexOf("APT/Unit");
+                    if (addressIndex === -1 || aptIndex === -1) {
+                      return;
+                    }
+
+                    if (!isEditing) {
+                      const addressTd = tr.children[addressIndex];
+                      const aptTd = tr.children[aptIndex];
+                      const addressInput = document.createElement("input");
+                      addressInput.type = "text";
+                      addressInput.value = row.address || "";
+                      addressInput.dataset.inlineField = "address";
+                      const aptInput = document.createElement("input");
+                      aptInput.type = "text";
+                      aptInput.value = row.apt || "";
+                      aptInput.dataset.inlineField = "apt";
+                      addressTd.innerHTML = "";
+                      aptTd.innerHTML = "";
+                      addressTd.appendChild(addressInput);
+                      aptTd.appendChild(aptInput);
+                      actionsTd.dataset.editing = "true";
+                      editBtn.textContent = "Save";
+                      if (deleteBtn) {
+                        deleteBtn.textContent = "Cancel";
+                        deleteBtn.style.display = "inline-block";
+                      }
+                      return;
+                    }
+
+                    await saveLandlordTenantInlineEdit(row, tr, dataHeaders, actionsTd, editBtn, deleteBtn);
+                  });
+                  actionsTd.appendChild(editBtn);
+
+                  let deleteBtn = null;
+                  if (!isLandlordTenantDept && deptKey !== "civil papers") {
+                    deleteBtn = document.createElement("button");
+                    deleteBtn.type = "button";
+                    deleteBtn.textContent = "Delete";
+                    deleteBtn.className = "table-action-btn danger-btn";
+                    deleteBtn.addEventListener("click", async () => {
+                      if (!CAN_DELETE) {
+                        alert("You do not have permission to delete records.");
+                        return;
+                      }
+
+                      const confirmed = window.confirm("Are you sure you want to delete this record?");
+                      if (!confirmed) {
+                        return;
+                      }
+
+                      const response = await fetch(`${window.location.origin}/records/${row.record_id}`, {
+                        method: "DELETE"
+                      });
+
+                      if (!response.ok) {
+                        let errText = "Unable to delete record.";
+                        try {
+                          const err = await response.json();
+                          errText = err.error || errText;
+                        } catch (_) {}
+                        alert(errText);
+                        return;
+                      }
+
+                      const detailRow = tr.nextElementSibling;
+                      if (detailRow?.classList.contains("bcso-edit-history-row")) {
+                        detailRow.remove();
+                      }
+                      tr.remove();
+                      if (deptKey === "bcso active warrants") {
+                        const index = rows.indexOf(row);
+                        if (index !== -1) rows.splice(index, 1);
+                        recordLabel = `${rows.length} record${rows.length !== 1 ? "s" : ""}`;
+                        const arrow = content.classList.contains("collapsed") ? "▶" : "▼";
+                        title.textContent = `${arrow} ${baseTitle} — ${recordLabel}`;
+                        renderWarrantCounts(header, rows);
+                      }
+                    });
+                    actionsTd.appendChild(deleteBtn);
+                  } else {
+                    deleteBtn = document.createElement("button");
+                    deleteBtn.type = "button";
+                    deleteBtn.textContent = "Cancel";
+                    deleteBtn.className = "table-action-btn danger-btn";
+                    deleteBtn.style.display = "none";
+                    deleteBtn.addEventListener("click", () => {
+                      resetLandlordTenantInlineEditState(row, tr, dataHeaders, actionsTd, editBtn, deleteBtn);
+                    });
+                    actionsTd.appendChild(deleteBtn);
+                  }
+                  if (deptKey === "civil papers") {
+                    appendCivilPaperFileActions(actionsTd, row);
+                  } else if (deptKey === "warrant of restitution") {
+                    appendWorFileActions(actionsTd, row);
+                  }
+                } else {
+                  actionsTd.textContent = "—";
                 }
 
-                if (childRows.length > 0 || historyRow) {
-                  tr.style.cursor = "pointer";
+                if (actionsTd) tr.appendChild(actionsTd);
+
+                if (deptKey === "bcso active warrants") {
+                  tr.classList.add("bcso-edit-history-parent");
+                  tr.title = "Click to show warrant details and edit history";
                   tr.addEventListener("click", (event) => {
-                    const clickedInsideActions = event.target && event.target.closest && event.target.closest(".table-actions-cell");
-                    if (clickedInsideActions) return;
-                    let next = tr.nextSibling;
-                    let toggledAny = false;
-                    while (next && next.classList && next.classList.contains("civil-child-row")) {
-                      next.style.display = next.style.display === "none" ? "" : "none";
-                      toggledAny = true;
-                      next = next.nextSibling;
-                    }
-                    if (toggledAny) {
-                      tr.classList.toggle("expanded");
-                    }
+                    if (isInteractiveRowClickTarget(event.target)) return;
+                    toggleBcsoDetailRow(tr, row, headers.length);
                   });
                 }
-              }
-            });
 
-            table.appendChild(tbody);
-            const wrapper = document.createElement("div");
-            wrapper.className = "results-table-wrapper";
-            wrapper.appendChild(table);
-            content.appendChild(wrapper);
+                tbody.appendChild(tr);
+
+                if (deptKey === "dv pdf" && Number(row.attempt_count || 0) > 0) {
+                  const detailRow = createDvAttemptDetailRow(row, headers.length);
+                  tr.classList.add("dv-attempt-parent-row");
+                  tr.title = "Click to view service attempts";
+                  tr.tabIndex = 0;
+                  tr.setAttribute("aria-expanded", "false");
+                  tr.addEventListener("click", (event) => {
+                    if (isInteractiveRowClickTarget(event.target)) return;
+                    toggleDvAttemptDetailRow(tr, detailRow);
+                  });
+                  tr.addEventListener("keydown", (event) => {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    toggleDvAttemptDetailRow(tr, detailRow);
+                  });
+                  tbody.appendChild(detailRow);
+                }
+
+                if (deptKey === "returns") {
+                  tr.classList.add("return-parent-row");
+                  tr.title = "Click to view entry details and activity log";
+                  tr.addEventListener("click", (event) => {
+                    if (event.target.closest("a, button, input, select, textarea")) return;
+                    toggleReturnDetailRow(tr, row, headers.length);
+                  });
+                }
+
+                if (dept.toLowerCase() === "civil papers") {
+                  const civilEntry = civilDisplayRows.find((entry) => entry.parent.record_id === row.record_id);
+                  const childRows = (civilEntry && civilEntry.children) || [];
+                  childRows.forEach((child) => {
+                    const childTr = document.createElement("tr");
+                    childTr.className = "civil-child-row";
+                    applyStatusRowColor(childTr, child, dept);
+                    childTr.style.display = "none";
+                    const childCells = dataHeaders.map((h) => getCellDisplayValue(h, child, dataHeaders, dept));
+                    childCells.forEach((val) => {
+                      const td = document.createElement("td");
+                      td.textContent = toCellText(val);
+                      childTr.appendChild(td);
+                    });
+                    const childActionsTd = document.createElement("td");
+                    childActionsTd.className = "table-actions-cell";
+                    if (isActionableDept) {
+                      const childEditBtn = document.createElement("button");
+                      childEditBtn.type = "button";
+                      childEditBtn.textContent = "Edit";
+                      childEditBtn.className = "table-action-btn";
+                      childEditBtn.addEventListener("click", () => {
+                        if (!CAN_EDIT) {
+                          alert("You do not have permission to edit records.");
+                          return;
+                        }
+                        const {tableName, out} = mapRowToFields(dept, child);
+                        openModal({
+                          mode: "edit",
+                          tableName,
+                          values: out,
+                          recordId: child.record_id,
+                          onSave: ({savedFields}) => {
+                            mergeEditedFieldsIntoRow(tableName, child, savedFields);
+                            child.served_by_display = getCivilServedByValue(child);
+                            updateRenderedRowCells(childTr, child, dataHeaders, dept);
+                          }
+                        });
+                      });
+                      childActionsTd.appendChild(childEditBtn);
+                      if (dept.toLowerCase() === "civil papers") {
+                        appendCivilPaperFileActions(childActionsTd, child);
+                      }
+                    } else {
+                      childActionsTd.textContent = "—";
+                    }
+                    childTr.appendChild(childActionsTd);
+                    tbody.appendChild(childTr);
+                  });
+
+                  const historyRow = createCivilReturnHistoryRow(row, headers.length);
+                  if (historyRow) {
+                    tbody.appendChild(historyRow);
+                  }
+
+                  if (childRows.length > 0 || historyRow) {
+                    tr.style.cursor = "pointer";
+                    tr.addEventListener("click", (event) => {
+                      const clickedInsideActions = event.target && event.target.closest && event.target.closest(".table-actions-cell");
+                      if (clickedInsideActions) return;
+                      let next = tr.nextSibling;
+                      let toggledAny = false;
+                      while (next && next.classList && next.classList.contains("civil-child-row")) {
+                        next.style.display = next.style.display === "none" ? "" : "none";
+                        toggledAny = true;
+                        next = next.nextSibling;
+                      }
+                      if (toggledAny) {
+                        tr.classList.toggle("expanded");
+                      }
+                    });
+                  }
+                }
+              });
+
+              table.appendChild(tbody);
+              const wrapper = document.createElement("div");
+              wrapper.className = "results-table-wrapper";
+              wrapper.appendChild(table);
+              content.appendChild(wrapper);
+            }
+            if (!loadHistory) renderTable();
             div.appendChild(content);
             if (options.preserveExistingSections) {
               const existingSection = Array.from(resultsDiv.children).find(
