@@ -5867,6 +5867,7 @@ def search_all():
                 conn,
                 filters,
                 exclude_uploaded=returns_queue and not include_uploaded_returns,
+                timing=mark,
             )
             if returns_queue or "returns" in selected_sections
             else []
