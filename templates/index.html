@@ -1181,9 +1181,10 @@
         const details = [
           ["X", row.x],
           ["Y", row.y],
-          ["XY Confidence", formatGeocodeConfidencePercent(row.geocode_confidence)],
           ["Sex", row.sex],
-          ["Race", row.race]
+          ["Race", row.race],
+          ["XY Confidence", formatGeocodeConfidencePercent(row.geocode_confidence)],
+          ["SID", toCellText(row.sid) || "—"]
         ];
 
         const detailsList = document.createElement("ul");
@@ -1200,7 +1201,7 @@
 
         const historyTitle = document.createElement("div");
         historyTitle.className = "bcso-edit-history-title";
-        historyTitle.textContent = "Edit History";
+        historyTitle.textContent = "Warrant History";
         wrap.appendChild(historyTitle);
 
         if (isLoading) {
@@ -1221,7 +1222,22 @@
           return;
         }
 
-        if (!edits || edits.length === 0) {
+        const creation = (edits || []).find(edit => edit.field_name === "record_created");
+        const creator = document.createElement("div");
+        creator.className = "bcso-edit-history-summary";
+        creator.textContent = creation
+          ? `Created by ${creation.edited_by_email} · ${creation.edited_at_est} ET`
+          : "Creator not recorded";
+        wrap.appendChild(creator);
+        if (creation) {
+          const original = document.createElement("div");
+          original.className = "bcso-edit-history-meta";
+          original.textContent = creation.change_summary || "";
+          wrap.appendChild(original);
+        }
+
+        const changes = (edits || []).filter(edit => edit.field_name !== "record_created");
+        if (changes.length === 0) {
           const empty = document.createElement("div");
           empty.className = "bcso-edit-history-empty";
           empty.textContent = "No edits recorded for this warrant yet.";
@@ -1232,7 +1248,7 @@
 
         const historyList = document.createElement("ul");
         historyList.className = "bcso-edit-history-list";
-        edits.forEach((edit) => {
+        changes.forEach((edit) => {
           const item = document.createElement("li");
           const summary = document.createElement("div");
           summary.className = "bcso-edit-history-summary";
@@ -1240,7 +1256,7 @@
           const meta = document.createElement("div");
           meta.className = "bcso-edit-history-meta";
           const editedAt = edit.edited_at_est || edit.edited_at_utc || "";
-          meta.textContent = editedAt ? `${editedAt} EST` : "";
+          meta.textContent = editedAt ? `${editedAt} ET` : "";
           item.appendChild(summary);
           if (meta.textContent) item.appendChild(meta);
           historyList.appendChild(item);
@@ -1261,15 +1277,13 @@
         detailTr.className = "bcso-edit-history-row";
         const detailTd = document.createElement("td");
         detailTd.colSpan = colspan;
-        renderBcsoDetailCell(detailTd, row, row.edits || null, "", !Array.isArray(row.edits));
+        renderBcsoDetailCell(detailTd, row, null, "", true);
         detailTr.appendChild(detailTd);
         tr.insertAdjacentElement("afterend", detailTr);
         tr.classList.add("bcso-edit-history-open");
 
-        if (Array.isArray(row.edits)) return;
-
         try {
-          const response = await fetch(`${window.location.origin}/records/${row.record_id}/edits`);
+          const response = await fetch(`${window.location.origin}/records/${row.record_id}/edits`, {cache: "no-store"});
           if (!response.ok) {
             let errText = "Unable to load edit history.";
             try {
@@ -2753,7 +2767,7 @@
             }
             let headers = [];
             if (dept.toLowerCase() === "bcso active warrants") {
-              headers = ["Issuing County","Case Number","Warrant ID Number","Warrant Type","Issue Date","Warrant Status","Name","SID","Date of Birth","LKA","XY Confidence","Notes"];
+              headers = ["Issuing County","Case Number","Warrant ID Number","Warrant Type","Issue Date","Warrant Status","Name","Date of Birth","LKA","Notes"];
             } else if (dept.toLowerCase() === "active warrants") {
               headers = ["Name","Case Number","Issue Date","Date of Birth","Sex","Race","Issuing County","1st Charge"];
             } else if (dept.toLowerCase() === "baltimore jail population" || dept.toLowerCase() === "doc jail population") {
