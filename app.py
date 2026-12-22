@@ -6,6 +6,9 @@ import string
 import csv
 import json
 import gzip
+from itsdangerous import BadData, URLSafeTimedSerializer
+from sqlalchemy import event, exc as pool_errors
+from sqlalchemy.pool import QueuePool
 import tempfile
 import threading
 import uuid
@@ -903,7 +906,7 @@ def fetch_dv_pdf_records_from_sql(filters=None, connection=None):
     return enrich_dv_service_attempts(rows)
 
 
-def read_dv_pdf_records(filters=None, connection=None, mark=None):
+def read_dv_pdf_records(filters=None, connection=None, mark=None, defer_attempts=False):
     sql_rows = fetch_dv_pdf_records_from_sql(filters, connection)
     if mark:
         mark("dv_read")
@@ -914,7 +917,7 @@ def read_dv_pdf_records(filters=None, connection=None, mark=None):
             matches = filter_dv_pdf_records(sql_rows, filters)
             if mark:
                 mark("dv_filter")
-            return enrich_dv_service_attempts(matches, connection)
+            return matches if defer_attempts else enrich_dv_service_attempts(matches, connection)
         return sql_rows
 
     ensure_dv_pdf_storage()
@@ -1652,7 +1655,7 @@ def insert_dv_service_attempt(conn, payload):
     return record_id
 
 
-def fetch_dv_service_attempts_for_records(record_ids, connection=None):
+def fetch_dv_service_attempts_for_records(record_ids, connection=None, *, strict=False):
     ids = [int(value) for value in record_ids if value]
     if not ids:
         return {}
@@ -1688,6 +1691,8 @@ def fetch_dv_service_attempts_for_records(record_ids, connection=None):
                     output.setdefault(int(row[1]), []).append(item)
             return output
     except Exception as exc:
+        if strict:
+            raise
         print(f"[DV SERVICE ATTEMPTS] Unable to enrich DV PDF records: {exc}")
         return {}
 
@@ -5730,6 +5735,65 @@ def export_download():
 
 
 
+# Only search reads use this pool. Returning a connection rolls back pending work.
+_search_pool = QueuePool(get_conn, pool_size=2, max_overflow=4, recycle=300, use_lifo=True)
+
+
+@event.listens_for(_search_pool, "connect")
+def _track_search_process(conn, record):
+    record.info["pid"] = os.getpid()
+
+
+@event.listens_for(_search_pool, "checkout")
+def _validate_search_connection(conn, record, proxy):
+    if record.info["pid"] != os.getpid():
+        record.dbapi_connection = proxy.dbapi_connection = None
+        raise pool_errors.DisconnectionError("Worker changed")
+    if record.fresh:
+        return
+    try:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+        finally:
+            cursor.close()
+    except Exception as exc:
+        raise pool_errors.DisconnectionError("Stale search connection") from exc
+
+
+def _history_signer():
+    return URLSafeTimedSerializer(app.secret_key, salt="search-history-v1")
+
+
+@app.post("/search-history")
+def search_history():
+    if "user_id" not in session:
+        return jsonify({"error": "Unauthorized"}), 401
+    payload = request.get_json(silent=True)
+    token = payload.get("token") if isinstance(payload, dict) else None
+    if not isinstance(token, str):
+        return jsonify({"error": "Missing history token"}), 400
+    try:
+        owner, section, ids = _history_signer().loads(token, max_age=3600)
+    except BadData:
+        return jsonify({"error": "Refresh search results"}), 403
+    if owner != str(session["user_id"]) or section not in ("civil", "dv"):
+        return jsonify({"error": "Unauthorized"}), 403
+
+    conn = _search_pool.connect()
+    try:
+        if section == "civil":
+            history = fetch_civil_return_pdf_history_for_records(ids, conn)
+        else:
+            history = fetch_dv_service_attempts_for_records(ids, conn, strict=True)
+    finally:
+        conn.close()
+    result = jsonify(history)
+    result.cache_control.no_store = True
+    return result
+
+
 @app.route("/search_all")
 def search_all():
     if "user_id" not in session:
@@ -5759,7 +5823,8 @@ def search_all():
     ]
 
     mark("filters")
-    conn = get_conn()
+    defer_history = request.args.get("defer_history") == "1" and not returns_queue
+    conn = _search_pool.connect()
     mark("connect")
     try:
         if not returns_queue and ENABLE_APT_BACKFILL_ON_SEARCH and not _apt_backfill_attempted:
@@ -5818,10 +5883,11 @@ def search_all():
         mark("address")
         # End the main read before helpers that may commit their own setup.
         conn.rollback()
-        records = enrich_civil_return_pdf_history(records, conn)
+        if not defer_history:
+            records = enrich_civil_return_pdf_history(records, conn)
         mark("civil_history")
         if "dv_pdf" in selected_sections:
-            dv_records = read_dv_pdf_records(filters, conn, mark)
+            dv_records = read_dv_pdf_records(filters, conn, mark, defer_attempts=defer_history)
             mark("dv_attempts_or_csv")
     finally:
         conn.close()
@@ -5864,6 +5930,15 @@ def search_all():
         }
     if address_details is not None:
         response = {"Address Details": address_details, **response}
+
+    if defer_history:
+        for department, section in (("Civil Papers", "civil"), ("DV PDF", "dv")):
+            info = response.get(department)
+            if not info:
+                continue
+            ids = list(dict.fromkeys(row["record_id"] for row in info["records"] if row.get("record_id")))
+            if ids:
+                info["history_token"] = _history_signer().dumps((str(session["user_id"]), section, ids))
 
     mark("assemble")
     result = jsonify(response)
