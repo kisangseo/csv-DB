@@ -146,7 +146,6 @@
     </form>
     <div id="headerControlDock" class="header-control-dock" aria-hidden="true">
       <button type="button" id="uploadDvPdfBtn" class="secondary-btn">Upload DV PDF</button>
-      <button type="button" id="addRecordBtn" class="secondary-btn">Add</button>
       <a id="latestLtDownloadLink" class="latest-lt-download-link" href="/downloads/latest-landlord-tenant-with-apt.csv">
         Download latest landlord/tenant CSV ({% if latest_lt_file_date %} — {{ latest_lt_file_date }}{% endif %})
       </a>
@@ -158,6 +157,10 @@
     <!-- 👇 Added status message placeholder -->
     <p id="statusMessage"></p>
 
+    <div id="warrantAddFallback" class="department-header">
+      <strong>BCSO Active Warrants</strong>
+      <button type="button" id="addRecordBtn" disabled>Add</button>
+    </div>
     <div id="results"></div>
 
     <div id="recordModal" class="modal hidden">
@@ -593,7 +596,7 @@
       let exportPollTimer = null;
       const RETURNS_FIRST = {{ returns_first | default(false) | tojson }};
       const DEFAULT_DEPARTMENT_HEADERS = [
-        "Bcso Active Warrants",
+        "BCSO Active Warrants",
         "Warrants to Audit",
         "Civil Papers",
         "Baltimore Jail Population",
@@ -638,6 +641,7 @@
 
         if (normalizedName === "bcso active warrants") {
           headerActions.appendChild(addRecordBtn);
+          document.getElementById("warrantAddFallback").hidden = true;
         }
         if (normalizedName === "landlord tenant" || normalizedName === "field services department") {
           headerActions.appendChild(latestLtDownloadLink);
@@ -2640,15 +2644,18 @@
 
         const status = document.getElementById("statusMessage");
         const resultsDiv = document.getElementById("results");
-        const controlDock = document.getElementById("headerControlDock");
-        const uploadDvPdfBtn = document.getElementById("uploadDvPdfBtn");
-        const addRecordBtn = document.getElementById("addRecordBtn");
-        const latestLtDownloadLink = document.getElementById("latestLtDownloadLink");
-        const dvPdfCsvDownloadLink = document.getElementById("dvPdfCsvDownloadLink");
-        [uploadDvPdfBtn, addRecordBtn, latestLtDownloadLink, dvPdfCsvDownloadLink].forEach(el => {
-          if (el) controlDock.appendChild(el);
-        });
         if (!options.preserveExistingSections) {
+          const controlDock = document.getElementById("headerControlDock");
+          const uploadDvPdfBtn = document.getElementById("uploadDvPdfBtn");
+          const addRecordBtn = document.getElementById("addRecordBtn");
+          const latestLtDownloadLink = document.getElementById("latestLtDownloadLink");
+          const dvPdfCsvDownloadLink = document.getElementById("dvPdfCsvDownloadLink");
+          [uploadDvPdfBtn, latestLtDownloadLink, dvPdfCsvDownloadLink].forEach(el => {
+            if (el) controlDock.appendChild(el);
+          });
+          const fallback = document.getElementById("warrantAddFallback");
+          fallback.appendChild(addRecordBtn);
+          fallback.hidden = false;
           resultsDiv.innerHTML = "";
         }
         if (!options.silent) {
@@ -2675,6 +2682,7 @@
           if (!options.silent) status.classList.remove("loading");
 
           if (Object.keys(data).length === 0) {
+            if (options.preserveExistingSections) return;
             resultsDiv.innerHTML = "<p>No results found.</p>";
             status.textContent = "No results found.";
             return;
@@ -2718,6 +2726,7 @@
 
             const title = document.createElement("h2");
             const DISPLAY_NAMES = {
+              "bcso active warrants": "BCSO Active Warrants",
               "warrant of restitution - mdec": "Warrant of Restitution - Status",
               "doc jail population": "DoC Jail Population",
               "baltimore jail population": "Baltimore Jail Population",
@@ -3287,6 +3296,7 @@
           }
 
           if (renderedDepartments === 0) {
+            if (options.preserveExistingSections) return;
             resultsDiv.innerHTML = "<p>No results found.</p>";
             status.textContent = "No results found.";
           }
@@ -3412,6 +3422,7 @@
       window.addEventListener("DOMContentLoaded", async () => {
         updateSearchSectionsSummary();
         await loadTableDefinitions();
+        document.getElementById("addRecordBtn").disabled = false;
         renderInitialDepartmentHeaders();
         await search({
           department: "Returns",
