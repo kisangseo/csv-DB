@@ -6,6 +6,8 @@ import string
 import csv
 import json
 import gzip
+import orjson
+from concurrent.futures import ThreadPoolExecutor
 from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import event, exc as pool_errors
 from sqlalchemy.pool import QueuePool
@@ -3180,6 +3182,7 @@ def filter_dv_pdf_records(records, filters):
 def home():
     if "user_id" not in session:
         return redirect("/login")
+    _warm_search_pool()
 
     current_email = (session.get("email") or "").strip().lower()
     if not current_email:
@@ -4041,6 +4044,7 @@ for rec in PROCESSED.get("Field Services Department - Civil Intake", []):
 def table_definitions():
     if "user_id" not in session:
         return jsonify({"error": "Unauthorized"}), 401
+    _warm_search_pool()
     return jsonify(TABLE_DEFINITIONS)
 
 
@@ -5749,8 +5753,11 @@ def _validate_search_connection(conn, record, proxy):
     if record.info["pid"] != os.getpid():
         record.dbapi_connection = proxy.dbapi_connection = None
         raise pool_errors.DisconnectionError("Worker changed")
-    if record.fresh:
+    if not record.info.get("used"):
+        record.info["used"] = True
+        record.info["reused"] = False
         return
+    record.info["reused"] = True
     try:
         cursor = conn.cursor()
         try:
@@ -5760,6 +5767,72 @@ def _validate_search_connection(conn, record, proxy):
             cursor.close()
     except Exception as exc:
         raise pool_errors.DisconnectionError("Stale search connection") from exc
+
+
+# At most one extra SQL operation per worker. Never queue behind another
+# request's background work or share a checked-out connection across threads.
+_search_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="search")
+_search_slot = threading.BoundedSemaphore(1)
+
+
+def _try_background(fn, *args):
+    if not _search_slot.acquire(blocking=False):
+        return None
+    try:
+        future = _search_executor.submit(fn, *args)
+    except RuntimeError:
+        _search_slot.release()
+        return None
+    future.add_done_callback(lambda _: _search_slot.release())
+    return future
+
+
+def _warm_search_pool():
+    # Start only after authentication, in the worker rather than at import.
+    if not _search_pool.checkedin() and not _search_pool.checkedout():
+        _try_background(_open_search_connection)
+
+
+def _open_search_connection():
+    try:
+        _search_pool.connect().close()
+    except Exception:
+        app.logger.warning("Search prewarm failed, will connect on demand")
+
+
+def _side_search(filters, include_logs, include_dv):
+    # No Flask request or session access in this thread.
+    stages = []
+    last = time.perf_counter()
+
+    def stamp(name):
+        nonlocal last
+        now = time.perf_counter()
+        stages.append(f"{name};dur={(now - last) * 1000:.2f}")
+        last = now
+
+    conn = _search_pool.connect()
+    try:
+        stamp("side_connect")
+        logs = search_daily_logs(conn, filters) if include_logs else []
+        stamp("daily_logs")
+        dv = read_dv_pdf_records(filters, conn, stamp, defer_attempts=True) if include_dv else []
+        stamp("dv_attempts_or_csv")
+        return logs, dv, stages
+    finally:
+        conn.close()
+
+
+def _search_response(data):
+    # Keep Flask's date and decimal representations and its sorted key order.
+    try:
+        body = orjson.dumps(
+            data, default=app.json.default,
+            option=orjson.OPT_PASSTHROUGH_DATETIME | orjson.OPT_SORT_KEYS | orjson.OPT_APPEND_NEWLINE,
+        )
+    except orjson.JSONEncodeError:
+        return jsonify(data)
+    return app.response_class(body, mimetype="application/json")
 
 
 def _history_signer():
@@ -5826,6 +5899,8 @@ def search_all():
     defer_history = request.args.get("defer_history") == "1" and not returns_queue
     conn = _search_pool.connect()
     mark("connect")
+    timings.append("pool_reused" if conn.info.get("reused") else "pool_new")
+    side = None
     try:
         if not returns_queue and ENABLE_APT_BACKFILL_ON_SEARCH and not _apt_backfill_attempted:
             try:
@@ -5835,6 +5910,10 @@ def search_all():
                 print(f"WARN apt backfill skipped due to error: {exc}")
             finally:
                 _apt_backfill_attempted = True
+        include_logs = not returns_queue and "daily_logs" in selected_sections and not filters["admin_status"]
+        include_dv = "dv_pdf" in selected_sections
+        if defer_history and selected_departments and (include_logs or include_dv) and _search_pool.checkedout() < 4:
+            side = _try_background(_side_search, filters.copy(), include_logs, include_dv)
         mark("backfill")
         records = [] if returns_queue or not selected_departments else search_by_name(
             conn,
@@ -5856,12 +5935,9 @@ def search_all():
             timing=mark,
         )
         mark("records_map")
-        daily_logs = (
-            search_daily_logs(conn, filters)
-            if not returns_queue and "daily_logs" in selected_sections and not filters["admin_status"]
-            else []
-        )
-        mark("daily_logs")
+        if side is None:
+            daily_logs = search_daily_logs(conn, filters) if include_logs else []
+            mark("daily_logs")
         return_records = (
             search_returns(
                 conn,
@@ -5873,6 +5949,19 @@ def search_all():
             else []
         )
         mark("returns")
+        if side is not None:
+            try:
+                daily_logs, dv_records, stages = side.result()
+            except Exception:
+                # The optional second connection may be unavailable. Retry the
+                # reads on the main connection, propagating any persistent error.
+                app.logger.warning("Retrying search sections on primary connection")
+                side = None
+                daily_logs = search_daily_logs(conn, filters) if include_logs else []
+                mark("side_retry")
+            else:
+                mark("side_wait")
+                timings.extend(stages)  # Overlap records and Returns timings.
         address_details = (
             build_address_details(conn, [
                 ("Records", records),
@@ -5887,7 +5976,7 @@ def search_all():
         if not defer_history:
             records = enrich_civil_return_pdf_history(records, conn)
         mark("civil_history")
-        if "dv_pdf" in selected_sections:
+        if side is None and include_dv:
             dv_records = read_dv_pdf_records(filters, conn, mark, defer_attempts=defer_history)
             mark("dv_attempts_or_csv")
     finally:
@@ -5942,7 +6031,7 @@ def search_all():
                 info["history_token"] = _history_signer().dumps((str(session["user_id"]), section, ids))
 
     mark("assemble")
-    result = jsonify(response)
+    result = _search_response(response)
     mark("json")
     result.vary.add("Accept-Encoding")
     if (result.content_length or 0) >= 32768 and request.accept_encodings.best_match(
