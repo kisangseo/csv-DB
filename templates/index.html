@@ -972,7 +972,7 @@
 
       function getBcsoWarrantStatusClass(status) {
         const normalized = String(status || "").trim().toLowerCase();
-        if (normalized === "active" || normalized === "warrant issue/active") return "bcso-warrant-status-active";
+        if (normalized === "active" || /^warrant\s+issued?\s*\/\s*active$/.test(normalized)) return "bcso-warrant-status-active";
         if (normalized === "served") return "bcso-warrant-status-served";
         if (normalized === "detainer") return "bcso-warrant-status-detainer";
         if (normalized === "quashed" || normalized === "squashed") return "bcso-warrant-status-quashed";
