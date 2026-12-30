@@ -270,6 +270,7 @@
         "Event Date": "record_date",
         "Event Type": "disposition",
         "LKA": "address",
+        "Issuing Judge": "issuing_judge",
         "Warrant ID Number": "warrant_id_number",
         "Order Type": "court_document_type",
         "Case Type": "court_document_type",
@@ -333,7 +334,7 @@
       const TABLE_FIELD_MAP = {
         "Warrants to Audit": ["full_name","case_number","issue_date","date_of_birth","sex","race","issuing_county","disposition"],
         "Baltimore Jail Population": ["sid","full_name","date_of_birth","facility"],
-        "BCSO Active Warrants": ["issuing_county","case_number","warrant_id_number","warrant_type","issue_date","warrant_status","full_name","sid","date_of_birth","race","sex","address","x","y","notes"],
+        "BCSO Active Warrants": ["issuing_county","case_number","issuing_judge","warrant_id_number","warrant_type","issue_date","warrant_status","full_name","sid","date_of_birth","race","sex","address","x","y","notes"],
         "Warrant of Restitution - MDEC": ["full_name","case_number","address","court_document_type","intake_date","disposition"],
         "Field Services Department": ["full_name","case_number","address","apt","intake_date","disposition","notes"],
         "Civil Papers": ["intake_date","case_number","court_document_type","issue_date","full_name","address","petitioner_name","disposition","served_by","date_time_attempted","notes"]      };
@@ -735,7 +736,7 @@
 
         if (isBcsoAdd) {
           const insertAfter = fields.indexOf("warrant_status");
-          const extraFields = ["court_type", "issuing_judge", "entered_into_meters"];
+          const extraFields = ["court_type", "entered_into_meters"];
           if (insertAfter >= 0) {
             fields.splice(insertAfter + 1, 0, ...extraFields);
           } else {
@@ -2324,16 +2325,13 @@
           const existingNotes = String(fields.notes || "").trim();
           const addOns = [];
           const courtType = String(fields.court_type || "").trim();
-          const issuingJudge = String(fields.issuing_judge || "").trim();
           const enteredIntoMeters = String(fields.entered_into_meters || "").trim();
           if (courtType) addOns.push(`Court Type: ${courtType}`);
-          if (issuingJudge) addOns.push(`Issuing Judge: ${issuingJudge}`);
           if (enteredIntoMeters) addOns.push(`Entered into Meters: ${enteredIntoMeters}`);
           if (addOns.length > 0) {
             fields.notes = [existingNotes, ...addOns].filter(Boolean).join("\n");
           }
           delete fields.court_type;
-          delete fields.issuing_judge;
           delete fields.entered_into_meters;
         }
 
@@ -2491,6 +2489,7 @@
           "Issuing County",
           "Case Number",
           "Warrant ID Number",
+          "Issuing Judge",
           "Warrant Type",
           "Issue Date",
           "Warrant Status",
@@ -2511,6 +2510,7 @@
             row.issuing_county || "",
             row.case_number || "",
             row.warrant_id_number || "",
+            row.issuing_judge || "",
             row.warrant_type || "",
             row.issue_date || "",
             row.warrant_status || "",
@@ -2893,7 +2893,7 @@
               }
               let headers = [];
               if (dept.toLowerCase() === "bcso active warrants") {
-                headers = ["Issuing County","Case Number","Warrant ID Number","Warrant Type","Issue Date","Warrant Status","Name","Date of Birth","LKA","Notes"];
+                headers = ["Issuing County","Case Number","Issuing Judge","Warrant Type","Issue Date","Warrant Status","Name","Date of Birth","LKA","Notes"];
               } else if (dept.toLowerCase() === "active warrants") {
                 headers = ["Name","Case Number","Issue Date","Date of Birth","Sex","Race","Issuing County","1st Charge"];
               } else if (dept.toLowerCase() === "baltimore jail population" || dept.toLowerCase() === "doc jail population") {
