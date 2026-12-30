@@ -114,9 +114,10 @@ def register_activity(app, connect, sections):
             sql = """
                 SELECT TOP (101) event_id, occurred_at, actor_email, action_name, detail
                 FROM search.portal_activity
+                WHERE NOT (action_name = 'Queue load' AND detail = 'Returns')
             """
             if before is not None:
-                cur.execute(sql + " WHERE event_id < ? ORDER BY event_id DESC", before)
+                cur.execute(sql + " AND event_id < ? ORDER BY event_id DESC", before)
             else:
                 cur.execute(sql + " ORDER BY event_id DESC")
             rows = cur.fetchall()
