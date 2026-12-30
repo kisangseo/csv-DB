@@ -979,18 +979,31 @@
         return "";
       }
 
-      function showWarrantBreakdown(header, counts, types) {
+      function warrantDateLabel(range) {
+        if (range === undefined) return "";
+        if (!range) return "All dates";
+        const [start, end] = range.split(" to ").map(date =>
+          date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$2/$3/$1")
+        );
+        return end && end !== start ? start + " – " + end : start;
+      }
+
+      function showWarrantBreakdown(header, counts, types, dateRange) {
         const dialog = document.createElement("dialog");
         dialog.className = "warrant-breakdown";
         dialog.setAttribute("aria-label", "Warrant types by status");
         dialog.innerHTML = `
           <form method="dialog">
-            <strong>Warrant types by status</strong>
+            <div>
+              <strong>Warrant types by status</strong>
+              <small class="warrant-date-range"></small>
+            </div>
             <button type="submit" autofocus>Close</button>
           </form>
           <div><table aria-label="Warrant counts by type and status">
             <thead></thead><tbody></tbody><tfoot></tfoot>
           </table></div>`;
+        dialog.querySelector(".warrant-date-range").textContent = warrantDateLabel(dateRange);
         const table = dialog.querySelector("table");
         function addRow(section, title, valueFor, heading = false) {
           const row = section.insertRow();
@@ -1016,7 +1029,7 @@
         dialog.showModal();
       }
 
-      function renderWarrantCounts(header, rows) {
+      function renderWarrantCounts(header, rows, dateRange) {
         let summary = header.querySelector(".warrant-counts");
         if (!summary) {
           header.classList.add("warrant-header");
@@ -1056,7 +1069,7 @@
           info.setAttribute("aria-haspopup", "dialog");
           summary.after(info);
         }
-        info.onclick = () => showWarrantBreakdown(header, counts, types);
+        info.onclick = () => showWarrantBreakdown(header, counts, types, dateRange);
       }
 
       function getCivilPaperStatusClass(row) {
@@ -2795,7 +2808,7 @@
             headerActions.className = "department-header-actions";
             addSectionHeaderActions(headerActions, dept);
             header.appendChild(title);
-            if (dept.toLowerCase() === "bcso active warrants") renderWarrantCounts(header, rows);
+            if (dept.toLowerCase() === "bcso active warrants") renderWarrantCounts(header, rows, filterPayload.intake_date);
             if (dept.toLowerCase() === "returns" && options.returnsQueue) {
               const uploadedToggle = document.createElement("label");
               uploadedToggle.className = "returns-uploaded-toggle";
@@ -3096,7 +3109,7 @@
                                 row.edits = responseData.edits;
                               }
                               updateRenderedRowCells(tr, row, dataHeaders, dept);
-                              renderWarrantCounts(header, rows);
+                              renderWarrantCounts(header, rows, filterPayload.intake_date);
                               refreshOpenBcsoDetailRow(tr, row);
                             }
                           : null
@@ -3181,7 +3194,7 @@
                         recordLabel = `${rows.length} record${rows.length !== 1 ? "s" : ""}`;
                         const arrow = content.classList.contains("collapsed") ? "▶" : "▼";
                         title.textContent = `${arrow} ${baseTitle} — ${recordLabel}`;
-                        renderWarrantCounts(header, rows);
+                        renderWarrantCounts(header, rows, filterPayload.intake_date);
                       }
                     });
                     actionsTd.appendChild(deleteBtn);
