@@ -664,6 +664,17 @@ def can_delete_records() -> bool:
     return get_current_permission() == "admin"
 
 
+@app.route("/logout", methods=["POST"])
+def logout():
+    if "user_id" in session and (
+        not session.get("logout_token")
+        or request.form.get("logout_token") != session["logout_token"]
+    ):
+        return "Refresh the portal and try logging out again.", 403
+    session.clear()
+    return redirect("/login", code=303)
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
@@ -692,6 +703,7 @@ def login():
     if password != pw:
         return render_template("login.html", error="Invalid email or password."), 401
     session.permanent = True
+    session["logout_token"] = uuid.uuid4().hex
     session["user_id"] = user_id
     session["permission"] = (permission or "").strip().lower()
     session["email"] = email.strip().lower()
@@ -3193,14 +3205,19 @@ def home():
         finally:
             conn.close()
 
-    return render_template(
+    if "logout_token" not in session:
+        session["logout_token"] = uuid.uuid4().hex
+    response = app.make_response(render_template(
         "index.html",
+        logout_token=session["logout_token"],
         user_permission=get_current_permission(),
         returns_first=current_email == "chaunna.lane@baltimorecity.gov",
         latest_lt_file_date=get_latest_landlord_tenant_file_date_label(),
         court_doc_type_options=COURT_DOC_TYPE_OPTIONS,
         admin_status_options=get_admin_status_options(),
-    )
+    ))
+    response.cache_control.no_store = True
+    return response
 
 
 def add_public_civil_security_headers(response):
