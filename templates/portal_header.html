@@ -4,5 +4,11 @@
       <img src="{{ url_for('static', filename='images/bcso-logo.png') }}" width="48" height="48" alt="">
       <span>Baltimore City Sheriff’s Office<small>BCSO Search Portal</small></span>
     </a>
+    {% if logout_token %}
+    <form class="portal-logout" method="post" action="{{ url_for('logout') }}">
+      <input type="hidden" name="logout_token" value="{{ logout_token }}">
+      <button type="submit">Log out</button>
+    </form>
+    {% endif %}
   </div>
 </header>
