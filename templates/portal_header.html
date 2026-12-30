@@ -6,6 +6,9 @@
     </a>
     {% if logout_token %}
     <form class="portal-logout" method="post" action="{{ url_for('logout') }}">
+      {% if user_permission == "admin" %}
+      <a class="portal-audit-link" href="{{ url_for('portal_activity') }}">Activity log</a>
+      {% endif %}
       <input type="hidden" name="logout_token" value="{{ logout_token }}">
       <button type="submit">Log out</button>
     </form>
