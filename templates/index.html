@@ -2484,7 +2484,17 @@
         return normalized;
       }
 
-      function downloadBcsoActiveWarrantsCsv(rows) {
+      async function downloadBcsoActiveWarrantsCsv(rows) {
+        try {
+          const response = await fetch("/warrants/export-request", {
+            method: "POST",
+            headers: {"X-Portal-Token": document.querySelector(".portal-logout [name=logout_token]").value}
+          });
+          if (response.status !== 204) throw new Error("Export request failed");
+        } catch {
+          alert("Unable to start the export. Refresh the portal and try again.");
+          return;
+        }
         const headers = [
           "Issuing County",
           "Case Number",
