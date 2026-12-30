@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Activity log | BCSO Search Portal</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='portal-theme.css') }}">
+</head>
+<body class="portal-theme">
+  {% include "portal_header.html" %}
+  <main class="activity-page">
+    <a href="{{ url_for('home') }}">← Back to search</a>
+    <h1>Activity log</h1>
+    <p>Newest first · Eastern time · Downloads show file requests, not confirmation of a local save.</p>
+    <div class="activity-list">
+      <table>
+        <thead><tr><th>Time</th><th>Account</th><th>Action</th><th>Details</th></tr></thead>
+        <tbody>
+          {% for event in events %}
+          <tr>{% for value in event %}<td>{{ value }}</td>{% endfor %}</tr>
+          {% else %}
+          <tr><td colspan="4">No activity on this page.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <nav>
+      {% if paged %}<a href="{{ url_for('portal_activity') }}">Newest entries</a>{% endif %}
+      {% if older %}<a href="{{ url_for('portal_activity', before=older) }}">Older entries →</a>{% endif %}
+    </nav>
+  </main>
+</body>
+</html>
