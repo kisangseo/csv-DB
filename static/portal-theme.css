@@ -131,3 +131,27 @@
   outline: 2px solid #194397;
   outline-offset: 3px;
 }
+
+.portal-header-inner {
+  gap: .75rem;
+}
+.portal-header .portal-logout {
+  flex: none;
+  margin: 0 0 0 auto;
+  padding: 0;
+}
+.portal-logout button {
+  padding: .45rem .9rem;
+  border: 1px solid #b8cbe9;
+  border-radius: 6px;
+  color: white;
+  background: transparent;
+  font-size: .9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.portal-logout button:hover,
+.portal-logout button:focus-visible {
+  color: var(--portal-navy);
+  background: white;
+}
