@@ -309,6 +309,7 @@ def search_by_name(conn, name_query, case_number=None, dob=None, sex=None, race=
         warrant_status AS warrant_status,
         COALESCE(disposition, administrative_status, service_disp) AS disposition,
         warrant_id_number,
+        issuing_judge,
         sex AS sex,
         race AS race,
         issuing_county AS issuing_county,
