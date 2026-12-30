@@ -979,6 +979,43 @@
         return "";
       }
 
+      function showWarrantBreakdown(header, counts, types) {
+        const dialog = document.createElement("dialog");
+        dialog.className = "warrant-breakdown";
+        dialog.setAttribute("aria-label", "Warrant types by status");
+        dialog.innerHTML = `
+          <form method="dialog">
+            <strong>Warrant types by status</strong>
+            <button type="submit" autofocus>Close</button>
+          </form>
+          <div><table aria-label="Warrant counts by type and status">
+            <thead></thead><tbody></tbody><tfoot></tfoot>
+          </table></div>`;
+        const table = dialog.querySelector("table");
+        function addRow(section, title, valueFor, heading = false) {
+          const row = section.insertRow();
+          const label = document.createElement("th");
+          label.scope = heading ? "col" : "row";
+          label.textContent = title;
+          row.appendChild(label);
+          for (const [key, status] of counts) {
+            const cell = document.createElement(heading ? "th" : "td");
+            if (heading) cell.scope = "col";
+            cell.className = "warrant-count " + getBcsoWarrantStatusClass(status.label);
+            cell.textContent = valueFor(key, status);
+            row.appendChild(cell);
+          }
+        }
+        addRow(table.tHead, "Warrant Type", (_, status) => status.label, true);
+        for (const [type, totals] of types) {
+          addRow(table.tBodies[0], type, key => totals.get(key) || 0);
+        }
+        addRow(table.tFoot, "Total", (_, status) => status.count);
+        dialog.addEventListener("close", () => dialog.remove(), {once: true});
+        header.appendChild(dialog);
+        dialog.showModal();
+      }
+
       function renderWarrantCounts(header, rows) {
         let summary = header.querySelector(".warrant-counts");
         if (!summary) {
@@ -989,6 +1026,7 @@
           header.appendChild(summary);
         }
         const counts = new Map();
+        const types = new Map();
         for (const label of BCSO_DROPDOWN_OPTIONS.warrant_status) {
           counts.set(getBcsoWarrantStatusClass(label), {label, count: 0});
         }
@@ -997,6 +1035,10 @@
           const key = getBcsoWarrantStatusClass(label) || label.toLowerCase();
           if (!counts.has(key)) counts.set(key, {label, count: 0});
           counts.get(key).count++;
+          const type = toCellText(row.warrant_type) || "Unspecified";
+          if (!types.has(type)) types.set(type, new Map());
+          const totals = types.get(type);
+          totals.set(key, (totals.get(key) || 0) + 1);
         }
         summary.replaceChildren();
         for (const {label, count} of counts.values()) {
@@ -1005,6 +1047,16 @@
           badge.textContent = `${label}: ${count}`;
           summary.appendChild(badge);
         }
+        let info = header.querySelector(".warrant-info");
+        if (!info) {
+          info = document.createElement("button");
+          info.type = "button";
+          info.className = "warrant-info";
+          info.textContent = "ⓘ Additional Information";
+          info.setAttribute("aria-haspopup", "dialog");
+          summary.after(info);
+        }
+        info.onclick = () => showWarrantBreakdown(header, counts, types);
       }
 
       function getCivilPaperStatusClass(row) {
@@ -2630,6 +2682,11 @@
         // A preserving search (such as the automatic Returns queue load) may
         // still be in flight when the user starts a new scoped search. Keep it
         // from appending stale sections after the newer search has taken over.
+        const filterPayload = getCurrentSearchFilters();
+        const targetDepartment = (options.department || "").toLowerCase().trim();
+        const includeWarrants = targetDepartment
+          ? targetDepartment === "bcso active warrants"
+          : filterPayload.search_sections.split(",").includes("bcso_active_warrants");
         const requestGeneration = options.preserveExistingSections
           ? searchGeneration
           : ++searchGeneration;
@@ -2647,7 +2704,7 @@
           });
           const fallback = document.getElementById("warrantAddFallback");
           fallback.appendChild(addRecordBtn);
-          fallback.hidden = false;
+          fallback.hidden = !includeWarrants;
           resultsDiv.innerHTML = "";
         }
         if (!options.silent) {
@@ -2655,7 +2712,6 @@
           status.classList.add("loading");
         }
 
-        const filterPayload = getCurrentSearchFilters();
         lastSearchFilters = {...filterPayload};
         const params = new URLSearchParams(filterPayload);
         if (!options.returnsQueue) params.set("defer_history", "1");
@@ -2687,9 +2743,9 @@
             resultsDiv.appendChild(renderAddressDetails(data["Address Details"]));
           }
 
-          const targetDepartment = (options.department || "").toLowerCase().trim();
           const orderedEntries = Object.entries(data)
             .filter(([dept]) => dept !== "Address Details")
+            .filter(([dept]) => includeWarrants || dept.toLowerCase() !== "bcso active warrants")
             .filter(([dept]) => !targetDepartment || dept.toLowerCase() === targetDepartment)
             .sort(([deptA], [deptB]) => {
             if (RETURNS_FIRST) {
