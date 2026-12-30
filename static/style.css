@@ -1179,3 +1179,64 @@ textarea.modal-control {
   margin-top: 0.25rem;
   width: max-content;
 }
+
+.warrant-info, .warrant-breakdown button {
+  background: #f4f8ff;
+  color: #194397;
+  border: 1px solid #b8cbe9;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.warrant-info:hover, .warrant-breakdown button:hover {
+  background: #e2edff;
+}
+
+.warrant-breakdown {
+  width: min(42rem, 92vw);
+  box-sizing: border-box;
+  max-height: 85vh;
+  border: 0;
+  border-radius: 10px;
+  padding: 18px;
+  color: #162640;
+}
+
+.warrant-breakdown::backdrop {
+  background: rgb(15 29 49 / 35%);
+}
+
+.warrant-breakdown form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.warrant-breakdown > div {
+  overflow: auto;
+}
+
+.warrant-breakdown table {
+  margin-bottom: 0;
+}
+
+.warrant-breakdown th:first-child {
+  white-space: normal;
+  min-width: 8rem;
+  overflow-wrap: anywhere;
+}
+
+.warrant-breakdown .warrant-count {
+  text-align: center;
+  border-radius: 0;
+  color: #162640;
+}
+
+.warrant-breakdown tbody td {
+  font-weight: 400;
+}
