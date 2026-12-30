@@ -36,6 +36,7 @@ from azure.storage.blob import (
     generate_blob_sas,
 )
 from db_connect import get_conn
+from portal_audit import register_activity, write_activity
 from daily_logs import search_daily_logs
 from search_sql import ADDRESS_TOKEN_ALTERNATIVES, name_search_tokens, search_by_name, build_search_sql
 from returns import (
@@ -4721,6 +4722,7 @@ def create_record():
         record_id = cur.fetchone()[0]
         if table_name == "BCSO Active Warrants":
             log_warrant_creation(cur, record_id, insert_data)
+        write_activity(cur, "Add", f"{table_name} · record {record_id}")
         conn.commit()
     except Exception:
         conn.rollback()
@@ -5104,6 +5106,8 @@ def delete_record(record_id):
             return jsonify({"error": "Deleting is not allowed for this department"}), 403
 
         cur.execute("DELETE FROM search.records WHERE record_id = ?", record_id)
+        if cur.rowcount:
+            write_activity(cur, "Delete", f"{existing[0]} · record {record_id}")
         conn.commit()
     finally:
         conn.close()
@@ -5266,6 +5270,8 @@ SEARCH_SECTION_KEYS = (
     "returns",
     "daily_logs",
 )
+
+register_activity(app, get_conn, SEARCH_SECTION_KEYS)
 
 SEARCH_SECTION_RECORD_DEPARTMENTS = {
     "bcso_active_warrants": ("BCSO_ACTIVE_WARRANTS",),
