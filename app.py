@@ -3457,7 +3457,7 @@ TABLE_DEFINITIONS = {
     "BCSO Active Warrants": {
         "department": "BCSO_ACTIVE_WARRANTS",
         "fields": [
-            "issuing_county", "case_number", "warrant_id_number", "warrant_type",
+            "issuing_county", "case_number", "issuing_judge", "warrant_id_number", "warrant_type",
             "issue_date", "warrant_status", "full_name", "sid", "date_of_birth",
             "race", "sex", "address", "x", "y", "notes"
         ]
@@ -3490,7 +3490,7 @@ TABLE_DEFINITIONS = {
 
 ALL_EDITABLE_COLUMNS = {
     "department", "source_file", "first_name", "last_name", "full_name", "date_of_birth", "sid",
-    "case_number", "warrant_id_number", "warrant_type", "warrant_status", "issue_date", "intake_date",
+    "case_number", "issuing_judge", "warrant_id_number", "warrant_type", "warrant_status", "issue_date", "intake_date",
     "address", "apt", "city", "state", "postal_code", "court_document_type", "disposition", "notes",
     "sex", "race", "issuing_county", "facility", "global_id", "petitioner_name", "served_by", "date_time_attempted", "x", "y"
 }
@@ -3565,6 +3565,7 @@ def upsert_set_value(set_parts, values, column_name, db_value):
 BCSO_EDIT_FIELD_LABELS = {
     "issuing_county": "Issuing County",
     "case_number": "Case Number",
+    "issuing_judge": "Issuing Judge",
     "warrant_id_number": "Warrant ID Number",
     "warrant_type": "Warrant Type",
     "issue_date": "Issue Date",
@@ -4896,6 +4897,8 @@ def update_record(record_id):
         changed_fields = []
 
         for column, value in updates.items():
+            if column == "issuing_judge" and not is_bcso_active_warrants:
+                continue
             if column not in ALL_EDITABLE_COLUMNS:
                 continue
 
@@ -5532,6 +5535,7 @@ def _iter_export_rows(cursor, filters):
         r.warrant_status,
         r.disposition,
         r.warrant_id_number,
+        r.issuing_judge,
         r.sex,
         r.race,
         r.issuing_county,
