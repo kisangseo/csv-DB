@@ -908,7 +908,20 @@
         return {tableName, out};
       }
 
+      const warrantTypeOrder = [
+        "VOP", "FTA", "Grand Jury Indictment", "Body Attachment",
+        "Petition to Rescind", "Civil", "Juvenile", "Other"
+      ];
+
+      function warrantTypeLabel(value) {
+        return toCellText(value).replace(/^(?:Arrest Warrant )?(VOP|FTA)$/i,
+          (_, code) => code.toUpperCase());
+      }
+
       function getCellDisplayValue(headerLabel, row, dataHeaders, dept) {
+        if (headerLabel === "Warrant Type" && dept.toLowerCase() === "bcso active warrants") {
+          return warrantTypeLabel(row.warrant_type);
+        }
         if (headerLabel === "PDF Download") return row.pdf_download || "";
         if (dept.toLowerCase() === "returns") {
           if (headerLabel === "Case Number") return row.case_number || "";
@@ -1012,13 +1025,20 @@
           label.scope = heading ? "col" : "row";
           label.textContent = title;
           row.appendChild(label);
+          let total = 0;
           for (const [key, status] of counts) {
             const cell = document.createElement(heading ? "th" : "td");
             if (heading) cell.scope = "col";
             cell.className = "warrant-count " + getBcsoWarrantStatusClass(status.label);
-            cell.textContent = valueFor(key, status);
+            const value = valueFor(key, status);
+            if (!heading) total += value;
+            cell.textContent = value;
             row.appendChild(cell);
           }
+          const sum = document.createElement(heading ? "th" : "td");
+          if (heading) sum.scope = "col";
+          sum.textContent = heading ? "Total" : total;
+          row.appendChild(sum);
         }
         addRow(table.tHead, "Warrant Type", (_, status) => status.label, true);
         for (const [type, totals] of types) {
@@ -1040,7 +1060,7 @@
           header.appendChild(summary);
         }
         const counts = new Map();
-        const types = new Map();
+        const types = new Map(warrantTypeOrder.map(type => [type, new Map()]));
         for (const label of BCSO_DROPDOWN_OPTIONS.warrant_status) {
           counts.set(getBcsoWarrantStatusClass(label), {label, count: 0});
         }
@@ -1049,7 +1069,7 @@
           const key = getBcsoWarrantStatusClass(label) || label.toLowerCase();
           if (!counts.has(key)) counts.set(key, {label, count: 0});
           counts.get(key).count++;
-          const type = toCellText(row.warrant_type) || "Unspecified";
+          const type = warrantTypeLabel(row.warrant_type) || "Unspecified";
           if (!types.has(type)) types.set(type, new Map());
           const totals = types.get(type);
           totals.set(key, (totals.get(key) || 0) + 1);
